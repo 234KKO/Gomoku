@@ -36,6 +36,15 @@ def scale_rect(
     )
 
 
+def crop_scaled_region(
+    image: Image.Image,
+    logical_rect: tuple[int, int, int, int],
+    logical_size: tuple[int, int],
+) -> tuple[Image.Image, tuple[int, int, int, int]]:
+    scaled_rect = scale_rect(logical_rect, logical_size, image.size)
+    return image.crop(scaled_rect), scaled_rect
+
+
 def pil_image_to_bgr(image: Image.Image) -> np.ndarray:
     rgb = np.array(image.convert("RGB"))
     return cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR)

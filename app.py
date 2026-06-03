@@ -1,6 +1,9 @@
 import tkinter as tk
 import ctypes
 import logging
+import os
+import queue
+import threading
 import time
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
@@ -10,8 +13,18 @@ import numpy as np
 from PIL import Image, ImageGrab, ImageTk
 
 from wuziqi_detector import detect_board, draw_detection
+from wuziqi_detector.engine import (
+    CANDIDATE_RANGES,
+    ENGINE_THINK_TIMEOUT_MS,
+    TOTAL_THINK_BUDGET_MS,
+    EngineSettings,
+    GomocupEngine,
+    apply_engine_settings_to_config_file,
+    discover_engine_path,
+)
+from wuziqi_detector.game_logic import BLACK, WHITE, classify_board_change, format_move, tactical_recommendation
 from wuziqi_detector.logging_utils import configure_logging
-from wuziqi_detector.screen_capture import normalize_rect, pil_image_to_bgr, scale_rect
+from wuziqi_detector.screen_capture import crop_scaled_region, normalize_rect, pil_image_to_bgr, scale_rect
 
 
 logger = logging.getLogger(__name__)
@@ -94,12 +107,38 @@ class WuziqiDetectorApp(tk.Tk):
 
         self.image_bgr = None
         self.result_image_bgr = None
+        self.last_detection_result = None
         self.preview_ref = None
         self.last_selection_screen_size = None
+        self.tracked_region_rect = None
+        self.tracked_region_logical_size = None
+        self.continuous_after_id = None
+        self.continuous_interval_ms = 800
+        self.previous_board = None
+        self.engine_path = None
+        self.recommended_move = None
+        self.recommendation_source = "无"
+        self.recommendation_note = "等待棋盘检测"
+        self.recommendation_in_progress = False
+        self.recommendation_request_id = 0
+        self.pending_recommendation = None
+        self.recommendation_results = queue.Queue()
+        self.thinking_after_id = None
+        self.thinking_started_at = None
+        self.thinking_progress_var = tk.DoubleVar(value=0)
+        self.thinking_status_var = tk.StringVar(value="思考：空闲")
+        default_threads = min(8, max(1, os.cpu_count() or 1))
+        self.thread_count_var = tk.IntVar(value=default_threads)
+        self.hash_mb_var = tk.StringVar(value="128")
+        self.candidate_range_var = tk.StringVar(value="三圈半（推荐）")
+        self.own_color_var = tk.StringVar(value="white")
         self.show_result = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="请选择一张五子棋棋盘图片。")
 
         self._build_ui()
+        self.auto_load_engine()
+        self.after(100, self._poll_recommendation_results)
+        self.protocol("WM_DELETE_WINDOW", self.on_close)
 
     def _build_ui(self):
         self.columnconfigure(1, weight=1)
@@ -117,14 +156,81 @@ class WuziqiDetectorApp(tk.Tk):
         self.select_button.grid(row=2, column=0, sticky="ew", pady=4)
         self.detect_button = ttk.Button(sidebar, text="开始检测", command=self.detect_current_image)
         self.detect_button.grid(row=3, column=0, sticky="ew", pady=4)
+        self.stop_button = ttk.Button(sidebar, text="停止持续检测", command=self.stop_continuous_detection, state="disabled")
+        self.stop_button.grid(row=4, column=0, sticky="ew", pady=4)
+        self.engine_button = ttk.Button(sidebar, text="选择引擎", command=self.choose_engine)
+        self.engine_button.grid(row=5, column=0, sticky="ew", pady=4)
+        ttk.Label(sidebar, text="我方颜色").grid(row=6, column=0, sticky="w", pady=(12, 2))
+        self.color_box = ttk.Combobox(
+            sidebar,
+            textvariable=self.own_color_var,
+            values=("white", "black"),
+            state="readonly",
+            width=12,
+        )
+        self.color_box.grid(row=7, column=0, sticky="ew", pady=4)
+        self.color_box.bind("<<ComboboxSelected>>", lambda _event: self.on_color_changed())
+
+        settings_frame = ttk.LabelFrame(sidebar, text="思考设置", padding=(10, 8))
+        settings_frame.grid(row=8, column=0, sticky="ew", pady=(10, 4))
+        settings_frame.columnconfigure(1, weight=1)
+
+        ttk.Label(settings_frame, text="线程数").grid(row=0, column=0, sticky="w", pady=3)
+        self.thread_spin = ttk.Spinbox(
+            settings_frame,
+            from_=1,
+            to=max(1, (os.cpu_count() or 1) * 2),
+            textvariable=self.thread_count_var,
+            width=8,
+            command=self.on_engine_settings_changed,
+        )
+        self.thread_spin.grid(row=0, column=1, sticky="ew", pady=3)
+        self.thread_spin.bind("<FocusOut>", lambda _event: self.on_engine_settings_changed())
+
+        ttk.Label(settings_frame, text="置换表").grid(row=1, column=0, sticky="w", pady=3)
+        self.hash_box = ttk.Combobox(
+            settings_frame,
+            textvariable=self.hash_mb_var,
+            values=("32", "64", "128", "256", "512"),
+            state="readonly",
+            width=8,
+        )
+        self.hash_box.grid(row=1, column=1, sticky="ew", pady=3)
+        self.hash_box.bind("<<ComboboxSelected>>", lambda _event: self.on_engine_settings_changed())
+
+        ttk.Label(settings_frame, text="选点范围").grid(row=2, column=0, sticky="w", pady=3)
+        self.range_box = ttk.Combobox(
+            settings_frame,
+            textvariable=self.candidate_range_var,
+            values=tuple(CANDIDATE_RANGES.keys()),
+            state="readonly",
+            width=12,
+        )
+        self.range_box.grid(row=2, column=1, sticky="ew", pady=3)
+        self.range_box.bind("<<ComboboxSelected>>", lambda _event: self.on_engine_settings_changed())
+
+        self.thinking_progress = ttk.Progressbar(
+            settings_frame,
+            variable=self.thinking_progress_var,
+            maximum=TOTAL_THINK_BUDGET_MS,
+            mode="determinate",
+        )
+        self.thinking_progress.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        ttk.Label(settings_frame, textvariable=self.thinking_status_var, wraplength=205).grid(
+            row=4,
+            column=0,
+            columnspan=2,
+            sticky="w",
+        )
+
         ttk.Checkbutton(
             sidebar,
             text="显示检测叠加结果",
             variable=self.show_result,
             command=self.refresh_preview,
-        ).grid(row=4, column=0, sticky="w", pady=(14, 4))
+        ).grid(row=9, column=0, sticky="w", pady=(14, 4))
 
-        ttk.Separator(sidebar).grid(row=5, column=0, sticky="ew", pady=18)
+        ttk.Separator(sidebar).grid(row=10, column=0, sticky="ew", pady=14)
 
         notes = (
             "算法流程：\n"
@@ -134,10 +240,10 @@ class WuziqiDetectorApp(tk.Tk):
             "4. 横纵线聚类成 15x15\n"
             "5. 计算交点并绘制结果"
         )
-        ttk.Label(sidebar, text=notes, justify="left", wraplength=220).grid(row=6, column=0, sticky="w")
+        ttk.Label(sidebar, text=notes, justify="left", wraplength=220).grid(row=11, column=0, sticky="w")
 
-        ttk.Separator(sidebar).grid(row=7, column=0, sticky="ew", pady=18)
-        ttk.Label(sidebar, textvariable=self.status_var, justify="left", wraplength=230).grid(row=8, column=0, sticky="w")
+        ttk.Separator(sidebar).grid(row=12, column=0, sticky="ew", pady=14)
+        ttk.Label(sidebar, textvariable=self.status_var, justify="left", wraplength=230).grid(row=13, column=0, sticky="w")
 
         preview_frame = ttk.Frame(self, padding=(0, 18, 18, 18))
         preview_frame.grid(row=0, column=1, sticky="nsew")
@@ -176,13 +282,18 @@ class WuziqiDetectorApp(tk.Tk):
             messagebox.showinfo("还没有图片", "请先打开一张五子棋棋盘图片。")
             return
 
+        self._detect_loaded_image(show_busy=True)
+
+    def _detect_loaded_image(self, show_busy):
         self.status_var.set("正在检测，请稍等...")
-        self._set_busy(True)
+        if show_busy:
+            self._set_busy(True)
         self.update_idletasks()
 
         try:
             start_time = time.perf_counter()
             result = detect_board(self.image_bgr)
+            self.last_detection_result = result
             elapsed_ms = (time.perf_counter() - start_time) * 1000
             logger.info(
                 "ui detection completed found=%s method=%s elapsed_ms=%.2f horizontal_count=%s vertical_count=%s",
@@ -192,7 +303,8 @@ class WuziqiDetectorApp(tk.Tk):
                 len(result.horizontal_lines),
                 len(result.vertical_lines),
             )
-            self.result_image_bgr = draw_detection(self.image_bgr, result)
+            self._update_recommendation(result)
+            self.result_image_bgr = draw_detection(self.image_bgr, result, self.recommended_move)
 
             if result.found:
                 point_count = result.intersections.reshape(-1, 2).shape[0]
@@ -210,7 +322,13 @@ class WuziqiDetectorApp(tk.Tk):
                 self.status_var.set(
                     f"检测成功\n方法：{result.method}\n横线：{len(result.horizontal_lines)} 条\n"
                     f"竖线：{len(result.vertical_lines)} 条\n交点：{point_count} 个\n"
-                    f"黑棋：{black_count} 个\n白棋：{white_count} 个"
+                    f"黑棋：{black_count} 个\n白棋：{white_count} 个\n"
+                    f"我方：{self._own_color_text()}\n"
+                    f"状态：{self.recommendation_note}\n"
+                    f"推荐落点：{format_move(self.recommended_move)}\n"
+                    f"推荐来源：{self.recommendation_source}\n"
+                    f"思考预算：{TOTAL_THINK_BUDGET_MS // 1000}s（引擎最多 {ENGINE_THINK_TIMEOUT_MS // 1000}s）\n"
+                    f"线程/Hash：{self._engine_settings().thread_num} / {self._engine_settings().hash_mb}MB"
                 )
             else:
                 self.status_var.set(
@@ -221,10 +339,16 @@ class WuziqiDetectorApp(tk.Tk):
             messagebox.showerror("检测失败", f"检测过程中发生错误：{exc}")
             self.status_var.set("检测失败，请查看图片或重新框选区域。")
         finally:
-            self._set_busy(False)
+            if show_busy:
+                self._set_busy(False)
             self.refresh_preview()
 
     def select_screen_region(self):
+        self.stop_continuous_detection()
+        self.previous_board = None
+        self.recommended_move = None
+        self.recommendation_source = "无"
+        self.recommendation_note = "等待棋盘检测"
         self.status_var.set("请在屏幕上拖拽框选五子棋棋盘区域。")
         self.iconify()
         self.after(250, self._open_screen_selection_overlay)
@@ -236,19 +360,30 @@ class WuziqiDetectorApp(tk.Tk):
     def capture_selected_region(self, rect):
         self.deiconify()
         self.lift()
+        self.tracked_region_rect = rect
+        self.tracked_region_logical_size = self.last_selection_screen_size
+        self.start_continuous_detection()
+
+    def capture_tracked_region(self):
+        if self.tracked_region_rect is None or self.tracked_region_logical_size is None:
+            return False
+
         try:
             full_screenshot = ImageGrab.grab(all_screens=True)
         except Exception as exc:
             messagebox.showerror("截图失败", f"无法截取屏幕区域：{exc}")
-            return
+            self.stop_continuous_detection()
+            return False
 
-        logical_size = self.last_selection_screen_size or full_screenshot.size
-        scaled_rect = scale_rect(rect, logical_size, full_screenshot.size)
-        screenshot = full_screenshot.crop(scaled_rect)
+        screenshot, scaled_rect = crop_scaled_region(
+            full_screenshot,
+            self.tracked_region_rect,
+            self.tracked_region_logical_size,
+        )
         logger.info(
             "screen captured logical_rect=%s logical_size=%s physical_size=%s scaled_rect=%s crop_size=%s",
-            rect,
-            logical_size,
+            self.tracked_region_rect,
+            self.tracked_region_logical_size,
             full_screenshot.size,
             scaled_rect,
             screenshot.size,
@@ -256,15 +391,353 @@ class WuziqiDetectorApp(tk.Tk):
         self.image_bgr = pil_image_to_bgr(screenshot)
         self.result_image_bgr = None
         left, top, right, bottom = scaled_rect
-        self.status_var.set(f"已截取屏幕区域：{right - left} x {bottom - top}\n正在检测...")
-        self.detect_current_image()
+        self.status_var.set(f"持续检测中：{right - left} x {bottom - top}")
+        return True
+
+    def start_continuous_detection(self):
+        if self.continuous_after_id is not None:
+            self.after_cancel(self.continuous_after_id)
+            self.continuous_after_id = None
+        self.stop_button.configure(state="normal")
+        self.status_var.set("已保存棋盘区域，开始持续检测...")
+        logger.info(
+            "continuous detection started rect=%s logical_size=%s interval_ms=%s",
+            self.tracked_region_rect,
+            self.tracked_region_logical_size,
+            self.continuous_interval_ms,
+        )
+        self._run_continuous_detection()
+
+    def _run_continuous_detection(self):
+        if self.tracked_region_rect is None:
+            self.stop_continuous_detection()
+            return
+        if self.capture_tracked_region():
+            self._detect_loaded_image(show_busy=False)
+            self.continuous_after_id = self.after(self.continuous_interval_ms, self._run_continuous_detection)
+
+    def stop_continuous_detection(self):
+        if self.continuous_after_id is not None:
+            self.after_cancel(self.continuous_after_id)
+            self.continuous_after_id = None
+        if hasattr(self, "stop_button"):
+            self.stop_button.configure(state="disabled")
+        logger.info("continuous detection stopped")
+
+    def choose_engine(self):
+        path = filedialog.askopenfilename(
+            title="选择 Rapfi / Gomocup 引擎程序",
+            filetypes=[
+                ("可执行文件", "*.exe"),
+                ("所有文件", "*.*"),
+            ],
+        )
+        if not path:
+            return
+        self.engine_path = path
+        self.on_engine_settings_changed()
+        logger.info("engine selected path=%s", path)
+        self.status_var.set(f"已选择引擎：{Path(path).name}")
+
+    def auto_load_engine(self):
+        engine_path = discover_engine_path(Path.cwd())
+        if engine_path is None:
+            logger.info("auto engine discovery found no engine")
+            return
+        self.engine_path = str(engine_path)
+        self.on_engine_settings_changed()
+        logger.info("auto engine loaded path=%s", engine_path)
+        self.status_var.set(f"已自动加载引擎：{engine_path.name}")
+
+    def _update_recommendation(self, result):
+        if not result.found or result.stones is None:
+            return
+
+        board = result.stones.copy()
+        own_color = self._own_color()
+        change = classify_board_change(self.previous_board, board, own_color, self.recommended_move)
+        logger.info(
+            "board_change kind=%s move=%s added=%s removed=%s own_color=%s",
+            change.kind,
+            change.move,
+            change.diff.added,
+            change.diff.removed,
+            own_color,
+        )
+
+        if change.kind in {"initial", "normal_opponent_move", "undo_detected", "board_changed_many"}:
+            if change.kind == "normal_opponent_move":
+                self.recommendation_note = f"对方落子：{format_move(change.move)}"
+            elif change.kind == "undo_detected":
+                self.recommendation_note = "检测到悔棋，已按当前局面重算"
+            elif change.kind == "board_changed_many":
+                self.recommendation_note = "棋盘变化较多，已按当前局面重算"
+            else:
+                self.recommendation_note = "初始局面推荐"
+            self._start_recommendation(board, own_color, self.recommendation_note)
+        elif change.kind == "own_move_confirmed":
+            self._cancel_recommendation()
+            self.recommended_move = None
+            self.recommendation_source = "等待对方落子"
+            self.recommendation_note = f"我方落子已确认：{format_move(change.move)}"
+        elif change.kind == "no_change" and self.recommended_move is None and not self.recommendation_in_progress:
+            self.recommendation_source = "等待对方落子"
+
+        self.previous_board = board
+
+    def _start_recommendation(self, board, own_color, note):
+        if self.recommendation_in_progress:
+            self.pending_recommendation = (board.copy(), own_color, note)
+            logger.info("recommendation queued while previous thinking is running note=%s", note)
+            return
+
+        self.recommendation_request_id += 1
+        request_id = self.recommendation_request_id
+        settings = self._engine_settings()
+        engine_path = self.engine_path
+        self.recommendation_in_progress = True
+        self.recommendation_note = f"{note}；正在思考"
+        self.recommendation_source = "思考中"
+        self.recommended_move = None
+        self._start_thinking_progress()
+        self.refresh_preview()
+
+        logger.info(
+            "recommendation started request_id=%s own_color=%s settings=%s engine_path=%s",
+            request_id,
+            own_color,
+            settings,
+            engine_path,
+        )
+        thread = threading.Thread(
+            target=self._recommendation_worker,
+            args=(request_id, board.copy(), own_color, engine_path, settings),
+            daemon=True,
+        )
+        thread.start()
+
+    def _recommendation_worker(self, request_id, board, own_color, engine_path, settings):
+        started_at = time.perf_counter()
+        try:
+            move, source, status, urgent_moves, engine_move = self._compute_recommendation(
+                board,
+                own_color,
+                engine_path,
+                settings,
+            )
+            error = None
+        except Exception as exc:
+            logger.exception("recommendation worker failed: %s", exc)
+            move, source, status, urgent_moves, engine_move = None, "计算失败", "error", [], None
+            error = str(exc)
+        elapsed_ms = (time.perf_counter() - started_at) * 1000
+        self.recommendation_results.put(
+            {
+                "request_id": request_id,
+                "move": move,
+                "source": source,
+                "status": status,
+                "urgent_moves": urgent_moves,
+                "engine_move": engine_move,
+                "elapsed_ms": elapsed_ms,
+                "error": error,
+            }
+        )
+
+    def _compute_recommendation(self, board, own_color, engine_path, settings):
+        pre_guard = tactical_recommendation(board, engine_move=None, own_color=own_color)
+        if pre_guard.status != "fallback":
+            source = self._recommendation_source_text(pre_guard.status, None)
+            return pre_guard.move, source, pre_guard.status, pre_guard.urgent_moves, pre_guard.engine_move
+
+        engine_move = None
+        engine_source = None
+        if engine_path:
+            try:
+                config_path = apply_engine_settings_to_config_file(engine_path, settings)
+                if config_path is not None:
+                    logger.info("engine config updated path=%s settings=%s", config_path, settings)
+                engine_move = GomocupEngine(
+                    engine_path,
+                    timeout_ms=ENGINE_THINK_TIMEOUT_MS,
+                    settings=settings,
+                ).recommend(
+                    board,
+                    own_color=own_color,
+                )
+                if engine_move is not None:
+                    engine_source = f"引擎：{Path(engine_path).name}"
+            except Exception as exc:
+                logger.exception("engine recommendation failed: %s", exc)
+
+        recommendation = tactical_recommendation(board, engine_move=engine_move, own_color=own_color)
+        source = self._recommendation_source_text(recommendation.status, engine_source)
+        return recommendation.move, source, recommendation.status, recommendation.urgent_moves, recommendation.engine_move
+
+    def _poll_recommendation_results(self):
+        while True:
+            try:
+                result = self.recommendation_results.get_nowait()
+            except queue.Empty:
+                break
+            self._finish_recommendation(result)
+        self.after(100, self._poll_recommendation_results)
+
+    def _finish_recommendation(self, result):
+        if result["request_id"] != self.recommendation_request_id:
+            logger.info("stale recommendation ignored request_id=%s", result["request_id"])
+            return
+
+        self.recommendation_in_progress = False
+        self._stop_thinking_progress(result["elapsed_ms"])
+
+        if self.pending_recommendation is not None:
+            board, own_color, note = self.pending_recommendation
+            self.pending_recommendation = None
+            logger.info("starting queued recommendation after request_id=%s", result["request_id"])
+            self._start_recommendation(board, own_color, note)
+            return
+
+        self.recommended_move = result["move"]
+        self.recommendation_source = result["source"]
+        if result["error"]:
+            self.recommendation_note = f"思考失败：{result['error']}"
+        else:
+            self.recommendation_note = f"思考完成，用时 {result['elapsed_ms'] / 1000:.1f}s"
+        logger.info(
+            "tactical_guard status=%s urgent_moves=%s engine_move=%s final_move=%s source=%s elapsed_ms=%.2f",
+            result["status"],
+            result["urgent_moves"],
+            result["engine_move"],
+            result["move"],
+            result["source"],
+            result["elapsed_ms"],
+        )
+        logger.info(
+            "recommendation move=%s text=%s source=%s",
+            self.recommended_move,
+            format_move(self.recommended_move),
+            self.recommendation_source,
+        )
+        self.status_var.set(
+            f"思考完成\n推荐落点：{format_move(self.recommended_move)}\n"
+            f"推荐来源：{self.recommendation_source}\n用时：{result['elapsed_ms'] / 1000:.1f}s"
+        )
+        if self.image_bgr is not None and self.last_detection_result is not None:
+            self.result_image_bgr = draw_detection(self.image_bgr, self.last_detection_result, self.recommended_move)
+        self.refresh_preview()
+
+    def _cancel_recommendation(self):
+        self.pending_recommendation = None
+        if self.recommendation_in_progress:
+            self.recommendation_request_id += 1
+            self.recommendation_in_progress = False
+            self._stop_thinking_progress(0, label="思考：已取消")
+
+    def _start_thinking_progress(self):
+        self.thinking_started_at = time.perf_counter()
+        self.thinking_progress_var.set(0)
+        self.thinking_status_var.set(f"思考中：0.0s / {TOTAL_THINK_BUDGET_MS // 1000}s")
+        if self.thinking_after_id is not None:
+            self.after_cancel(self.thinking_after_id)
+            self.thinking_after_id = None
+        self._update_thinking_progress()
+
+    def _update_thinking_progress(self):
+        if not self.recommendation_in_progress or self.thinking_started_at is None:
+            self.thinking_after_id = None
+            return
+
+        elapsed_ms = (time.perf_counter() - self.thinking_started_at) * 1000
+        progress_ms = min(elapsed_ms, TOTAL_THINK_BUDGET_MS)
+        self.thinking_progress_var.set(progress_ms)
+        elapsed_seconds = elapsed_ms / 1000
+        total_seconds = TOTAL_THINK_BUDGET_MS // 1000
+        if elapsed_ms >= TOTAL_THINK_BUDGET_MS:
+            self.thinking_status_var.set(f"思考中：{elapsed_seconds:.1f}s / {total_seconds}s，等待收尾")
+        else:
+            self.thinking_status_var.set(f"思考中：{elapsed_seconds:.1f}s / {total_seconds}s")
+        self.thinking_after_id = self.after(100, self._update_thinking_progress)
+
+    def _stop_thinking_progress(self, elapsed_ms, label=None):
+        if self.thinking_after_id is not None:
+            self.after_cancel(self.thinking_after_id)
+            self.thinking_after_id = None
+        self.thinking_started_at = None
+        self.thinking_progress_var.set(min(max(elapsed_ms, 0), TOTAL_THINK_BUDGET_MS))
+        if label is not None:
+            self.thinking_status_var.set(label)
+        else:
+            self.thinking_status_var.set(f"思考完成：{elapsed_ms / 1000:.1f}s")
+
+    def _engine_settings(self):
+        try:
+            thread_num = int(self.thread_count_var.get())
+        except (TypeError, ValueError):
+            thread_num = 1
+        try:
+            hash_mb = int(self.hash_mb_var.get())
+        except (TypeError, ValueError):
+            hash_mb = 128
+        candidate_label = self.candidate_range_var.get()
+        return EngineSettings(
+            thread_num=max(1, thread_num),
+            hash_mb=max(1, hash_mb),
+            candidate_range=CANDIDATE_RANGES.get(candidate_label, "square3_line4"),
+        )
+
+    def on_engine_settings_changed(self):
+        settings = self._engine_settings()
+        logger.info("engine settings changed settings=%s", settings)
+        if self.engine_path:
+            try:
+                config_path = apply_engine_settings_to_config_file(self.engine_path, settings)
+                if config_path is not None:
+                    logger.info("engine config updated path=%s settings=%s", config_path, settings)
+            except Exception as exc:
+                logger.exception("engine settings update failed: %s", exc)
+                self.status_var.set(f"引擎设置写入失败：{exc}")
+
+    def _recommendation_source_text(self, status, engine_source):
+        if status == "win_now":
+            return "本地战术：一手取胜"
+        if status == "forced_defense":
+            return "本地战术：强制防守"
+        if status == "cannot_defend_all":
+            return "本地战术：危险，无法一手全防"
+        if status == "threat_guard":
+            return "本地战术：连续威胁防守"
+        if status == "engine" and engine_source is not None:
+            return engine_source
+        return "内置保底"
+
+    def on_color_changed(self):
+        self._cancel_recommendation()
+        self.previous_board = None
+        self.recommended_move = None
+        self.recommendation_source = "无"
+        self.recommendation_note = "切换我方颜色后等待重新检测"
+        logger.info("own color changed own_color=%s", self._own_color())
+        self.status_var.set(f"已切换我方：{self._own_color_text()}")
+
+    def _own_color(self):
+        return BLACK if self.own_color_var.get() == "black" else WHITE
+
+    def _own_color_text(self):
+        return "黑棋（先手）" if self._own_color() == BLACK else "白棋（后手）"
 
     def _set_busy(self, busy):
         state = "disabled" if busy else "normal"
         self.open_button.configure(state=state)
         self.select_button.configure(state=state)
         self.detect_button.configure(state=state)
+        self.engine_button.configure(state=state)
+        self.color_box.configure(state="disabled" if busy else "readonly")
         self.configure(cursor="watch" if busy else "")
+
+    def on_close(self):
+        self.stop_continuous_detection()
+        self.destroy()
 
     def refresh_preview(self):
         image = self._current_preview_image()

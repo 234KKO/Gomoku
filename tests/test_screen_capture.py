@@ -1,7 +1,7 @@
 import numpy as np
 from PIL import Image
 
-from wuziqi_detector.screen_capture import normalize_rect, pil_image_to_bgr, scale_rect
+from wuziqi_detector.screen_capture import crop_scaled_region, normalize_rect, pil_image_to_bgr, scale_rect
 
 
 def test_normalize_rect_orders_coordinates():
@@ -18,6 +18,24 @@ def test_scale_rect_maps_logical_pixels_to_physical_pixels():
     result = scale_rect(rect, logical_size=(960, 540), physical_size=(1920, 1080))
 
     assert result == (200, 100, 600, 500)
+
+
+def test_crop_scaled_region_uses_scaled_rectangle():
+    image = Image.new("RGB", (200, 100), (0, 0, 0))
+    pixels = image.load()
+    for x in range(40, 100):
+        for y in range(20, 60):
+            pixels[x, y] = (255, 0, 0)
+
+    result, scaled_rect = crop_scaled_region(
+        image,
+        logical_rect=(20, 10, 50, 30),
+        logical_size=(100, 50),
+    )
+
+    assert scaled_rect == (40, 20, 100, 60)
+    assert result.size == (60, 40)
+    assert result.getpixel((0, 0)) == (255, 0, 0)
 
 
 def test_pil_image_to_bgr_converts_rgb_channels():

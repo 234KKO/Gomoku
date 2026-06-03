@@ -306,7 +306,11 @@ def detect_board(image: np.ndarray, grid_size: int = 15) -> BoardDetectionResult
     )
 
 
-def draw_detection(image: np.ndarray, result: BoardDetectionResult) -> np.ndarray:
+def draw_detection(
+    image: np.ndarray,
+    result: BoardDetectionResult,
+    recommended_move: tuple[int, int] | None = None,
+) -> np.ndarray:
     output = image.copy()
 
     h, w = output.shape[:2]
@@ -329,5 +333,21 @@ def draw_detection(image: np.ndarray, result: BoardDetectionResult) -> np.ndarra
             center = tuple(np.round(result.intersections[row, col]).astype(int))
             color = (255, 255, 0) if result.stones[row, col] == 1 else (255, 0, 255)
             cv2.circle(output, center, radius, color, 3, cv2.LINE_AA)
+
+    if recommended_move is not None:
+        row, col = recommended_move
+        if 0 <= row < result.intersections.shape[0] and 0 <= col < result.intersections.shape[1]:
+            center = tuple(np.round(result.intersections[row, col]).astype(int))
+            marker_radius = max(10, int(round(_estimate_grid_step(result.horizontal_lines, result.vertical_lines) * 0.32)))
+            cv2.circle(output, center, marker_radius, (255, 80, 0), 4, cv2.LINE_AA)
+            cv2.drawMarker(
+                output,
+                center,
+                (255, 80, 0),
+                markerType=cv2.MARKER_CROSS,
+                markerSize=marker_radius * 2,
+                thickness=3,
+                line_type=cv2.LINE_AA,
+            )
 
     return output
