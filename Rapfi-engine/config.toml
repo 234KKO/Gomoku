@@ -10,7 +10,7 @@ reload_config_each_move = false
 clear_hash_after_config_loaded = false
 
 # Default thread number if not specified (0 means use all hardware concurrency)
-default_thread_num = 1
+default_thread_num = 8
 
 # Output message mode (Options are [normal, brief, ucilike, none])
 message_mode = "normal"
@@ -27,7 +27,7 @@ default_candidate_range = "square3_line4"
 memory_reserved_mb = 0
 
 # Default transposition table size in KB
-default_tt_size_kb = 32768
+default_tt_size_kb = 131072
 
 
 [model]

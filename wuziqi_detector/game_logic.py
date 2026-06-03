@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import time
 
 import numpy as np
 
@@ -8,6 +9,10 @@ WHITE = 2
 
 DIRECTIONS = ((1, 0), (0, 1), (1, 1), (1, -1))
 THREAT_SEARCH_DEPTH = 3
+
+
+class ThreatSearchTimeout(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -21,6 +26,9 @@ class BoardChange:
     kind: str
     move: tuple[int, int] | None
     diff: BoardDiff
+
+
+MoveHistory = list[tuple[int, int, int]]
 
 
 @dataclass(frozen=True)
@@ -85,6 +93,42 @@ def classify_board_change(
     return BoardChange(kind="board_changed_many", move=None, diff=diff)
 
 
+def rebuild_move_history_from_board(board: np.ndarray) -> MoveHistory:
+    return [(int(row), int(col), int(board[row, col])) for row, col in np.argwhere(board != EMPTY)]
+
+
+def update_move_history(history: MoveHistory, change: BoardChange, current: np.ndarray) -> MoveHistory:
+    if change.kind == "initial":
+        return rebuild_move_history_from_board(current)
+
+    updated = [
+        (row, col, stone)
+        for row, col, stone in history
+        if _is_stone_at(current, row, col, stone)
+    ]
+
+    if change.kind == "no_change":
+        return updated
+
+    removed_points = {(row, col) for row, col, _stone in change.diff.removed}
+    if removed_points:
+        updated = [(row, col, stone) for row, col, stone in updated if (row, col) not in removed_points]
+
+    additions = [
+        (row, col, stone)
+        for row, col, stone in change.diff.added
+        if _is_stone_at(current, row, col, stone) and (row, col, stone) not in updated
+    ]
+    while additions:
+        expected = BLACK if len(updated) % 2 == 0 else WHITE
+        match_index = next((index for index, move in enumerate(additions) if move[2] == expected), None)
+        if match_index is None:
+            match_index = 0
+        updated.append(additions.pop(match_index))
+
+    return updated
+
+
 def opponent_color(own_color: int) -> int:
     return WHITE if own_color == BLACK else BLACK
 
@@ -125,6 +169,7 @@ def tactical_recommendation(
     board: np.ndarray,
     engine_move: tuple[int, int] | None,
     own_color: int,
+    deadline: float | None = None,
 ) -> TacticalRecommendation:
     own_wins = winning_moves(board, own_color)
     if own_wins:
@@ -152,15 +197,18 @@ def tactical_recommendation(
         )
 
     if engine_move is not None and _is_empty_point(board, engine_move):
-        if _move_allows_forcing_threat(board, engine_move, own_color):
-            safe_move = _find_safe_candidate_move(board, own_color)
-            if safe_move is not None:
-                return TacticalRecommendation(
-                    move=safe_move,
-                    status="threat_guard",
-                    urgent_moves=[engine_move],
-                    engine_move=engine_move,
-                )
+        try:
+            if not _deadline_expired(deadline) and _move_allows_forcing_threat(board, engine_move, own_color, deadline=deadline):
+                safe_move = _find_safe_candidate_move(board, own_color, deadline=deadline)
+                if safe_move is not None:
+                    return TacticalRecommendation(
+                        move=safe_move,
+                        status="threat_guard",
+                        urgent_moves=[engine_move],
+                        engine_move=engine_move,
+                    )
+        except ThreatSearchTimeout:
+            pass
         return TacticalRecommendation(
             move=engine_move,
             status="engine",
@@ -188,10 +236,16 @@ def _find_four_completion(board: np.ndarray, color: int) -> tuple[int, int] | No
     return moves[0] if moves else None
 
 
-def _move_allows_forcing_threat(board: np.ndarray, move: tuple[int, int], own_color: int) -> bool:
+def _move_allows_forcing_threat(
+    board: np.ndarray,
+    move: tuple[int, int],
+    own_color: int,
+    deadline: float | None = None,
+) -> bool:
     if not _is_empty_point(board, move):
         return False
 
+    _raise_if_deadline_expired(deadline)
     simulated = board.copy()
     simulated[move] = own_color
     return _attacker_can_force_win(
@@ -199,12 +253,18 @@ def _move_allows_forcing_threat(board: np.ndarray, move: tuple[int, int], own_co
         attacker=opponent_color(own_color),
         defender=own_color,
         depth=THREAT_SEARCH_DEPTH,
+        deadline=deadline,
     )
 
 
-def _find_safe_candidate_move(board: np.ndarray, own_color: int) -> tuple[int, int] | None:
+def _find_safe_candidate_move(
+    board: np.ndarray,
+    own_color: int,
+    deadline: float | None = None,
+) -> tuple[int, int] | None:
     cache: dict[tuple[bytes, int, int, int], bool] = {}
     for move in _candidate_moves(board):
+        _raise_if_deadline_expired(deadline)
         simulated = board.copy()
         simulated[move] = own_color
         if not _attacker_can_force_win(
@@ -213,6 +273,7 @@ def _find_safe_candidate_move(board: np.ndarray, own_color: int) -> tuple[int, i
             defender=own_color,
             depth=THREAT_SEARCH_DEPTH,
             cache=cache,
+            deadline=deadline,
         ):
             return move
     return None
@@ -224,7 +285,9 @@ def _attacker_can_force_win(
     defender: int,
     depth: int,
     cache: dict[tuple[bytes, int, int, int], bool] | None = None,
+    deadline: float | None = None,
 ) -> bool:
+    _raise_if_deadline_expired(deadline)
     if cache is None:
         cache = {}
     cache_key = (board.tobytes(), attacker, defender, depth)
@@ -239,7 +302,8 @@ def _attacker_can_force_win(
         cache[cache_key] = False
         return False
 
-    for move, attacker_wins in _threat_moves(board, attacker):
+    for move, attacker_wins in _threat_moves(board, attacker, deadline=deadline):
+        _raise_if_deadline_expired(deadline)
         simulated = board.copy()
         simulated[move] = attacker
 
@@ -252,7 +316,7 @@ def _attacker_can_force_win(
         if not _is_empty_point(simulated, forced_block):
             continue
         simulated[forced_block] = defender
-        if _attacker_can_force_win(simulated, attacker, defender, depth - 1, cache):
+        if _attacker_can_force_win(simulated, attacker, defender, depth - 1, cache, deadline=deadline):
             cache[cache_key] = True
             return True
 
@@ -260,9 +324,14 @@ def _attacker_can_force_win(
     return False
 
 
-def _threat_moves(board: np.ndarray, color: int) -> list[tuple[tuple[int, int], list[tuple[int, int]]]]:
+def _threat_moves(
+    board: np.ndarray,
+    color: int,
+    deadline: float | None = None,
+) -> list[tuple[tuple[int, int], list[tuple[int, int]]]]:
     moves: list[tuple[tuple[int, int], list[tuple[int, int]]]] = []
     for move in _candidate_moves(board):
+        _raise_if_deadline_expired(deadline)
         simulated = board.copy()
         simulated[move] = color
         wins = winning_moves(simulated, color)
@@ -290,9 +359,22 @@ def _candidate_moves(board: np.ndarray, radius: int = 2) -> list[tuple[int, int]
     return sorted(moves)
 
 
+def _deadline_expired(deadline: float | None) -> bool:
+    return deadline is not None and time.perf_counter() >= deadline
+
+
+def _raise_if_deadline_expired(deadline: float | None) -> None:
+    if _deadline_expired(deadline):
+        raise ThreatSearchTimeout()
+
+
 def _is_empty_point(board: np.ndarray, move: tuple[int, int]) -> bool:
     row, col = move
     return 0 <= row < board.shape[0] and 0 <= col < board.shape[1] and board[row, col] == EMPTY
+
+
+def _is_stone_at(board: np.ndarray, row: int, col: int, stone: int) -> bool:
+    return 0 <= row < board.shape[0] and 0 <= col < board.shape[1] and int(board[row, col]) == stone
 
 
 def _has_five(board: np.ndarray, row: int, col: int, color: int) -> bool:

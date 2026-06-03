@@ -20,8 +20,8 @@ ENGINE_PRIORITY = (
     "pbrain-rapfi-windows-sse.exe",
 )
 
-TOTAL_THINK_BUDGET_MS = 30000
-ENGINE_THINK_TIMEOUT_MS = 18000
+TOTAL_THINK_BUDGET_MS = 15000
+ENGINE_THINK_TIMEOUT_MS = 12000
 
 CANDIDATE_RANGES = {
     "二圈": "square2",
@@ -128,6 +128,40 @@ def board_to_gomocup_lines(board: np.ndarray, own_color: int = WHITE) -> list[st
     return lines
 
 
+def move_history_to_gomocup_lines(
+    move_history: list[tuple[int, int, int]],
+    own_color: int = WHITE,
+) -> list[str]:
+    lines: list[str] = []
+    other_color = opponent_color(own_color)
+    for row, col, stone in move_history:
+        if stone == own_color:
+            field = 1
+        elif stone == other_color:
+            field = 2
+        else:
+            continue
+        lines.append(f"{int(col)},{int(row)},{field}")
+    return lines
+
+
+def _valid_move_history(board: np.ndarray, move_history: list[tuple[int, int, int]] | None) -> bool:
+    if not move_history:
+        return False
+    if len(move_history) != int((board != 0).sum()):
+        return False
+    seen: set[tuple[int, int]] = set()
+    for row, col, stone in move_history:
+        if (row, col) in seen:
+            return False
+        seen.add((row, col))
+        if not (0 <= row < board.shape[0] and 0 <= col < board.shape[1]):
+            return False
+        if int(board[row, col]) != int(stone):
+            return False
+    return True
+
+
 def parse_engine_move(output: str) -> tuple[int, int] | None:
     for line in reversed(output.splitlines()):
         match = re.search(r"\b(\d+)\s*,\s*(\d+)\b", line)
@@ -143,17 +177,10 @@ def parse_analysis_lines(lines: list[str]) -> EngineAnalysis:
     parsed_lines: list[EngineLine] = []
 
     for line in lines:
-        match = re.search(r"\bdepth\s+(\S+)\s+ev\s+(\S+).*?\bpv\s+(.+)$", line)
-        if match is None:
+        engine_line = _parse_analysis_line(line)
+        if engine_line is None:
             continue
-        pv = [_parse_pv_coordinate(token) for token in match.group(3).split()]
-        parsed_lines.append(
-            EngineLine(
-                depth=match.group(1),
-                eval_text=match.group(2),
-                pv=[move for move in pv if move is not None],
-            )
-        )
+        parsed_lines.append(engine_line)
 
     latest_first = list(reversed(parsed_lines))
     candidates: list[tuple[int, int]] = []
@@ -170,6 +197,29 @@ def parse_analysis_lines(lines: list[str]) -> EngineAnalysis:
         candidates=candidates,
         raw_output=raw_output,
     )
+
+
+def _parse_analysis_line(line: str) -> EngineLine | None:
+    old_format = re.search(r"\bdepth\s+(\S+)\s+ev\s+(\S+).*?\bpv\s+(.+)$", line, re.IGNORECASE)
+    if old_format is not None:
+        pv = _parse_pv_sequence(old_format.group(3))
+        if pv:
+            return EngineLine(depth=old_format.group(1), eval_text=old_format.group(2), pv=pv)
+
+    depth = re.search(r"\bDepth\s+(\S+)", line, re.IGNORECASE)
+    eval_match = re.search(r"\bEval\s+(\S+)", line, re.IGNORECASE)
+    if depth is None or eval_match is None or "|" not in line:
+        return None
+
+    for segment in reversed(line.split("|")):
+        pv = _parse_pv_sequence(segment)
+        if pv:
+            return EngineLine(depth=depth.group(1), eval_text=eval_match.group(1), pv=pv)
+    return None
+
+
+def _parse_pv_sequence(text: str) -> list[tuple[int, int]]:
+    return [move for move in (_parse_pv_coordinate(token) for token in text.split()) if move is not None]
 
 
 def _parse_pv_coordinate(token: str) -> tuple[int, int] | None:
@@ -189,6 +239,7 @@ def _build_board_payload(
     timeout_ms: int,
     settings: EngineSettings,
     include_start: bool,
+    move_history: list[tuple[int, int, int]] | None = None,
 ) -> str:
     commands: list[str] = []
     if include_start:
@@ -201,7 +252,10 @@ def _build_board_payload(
             "BOARD",
         ]
     )
-    commands.extend(board_to_gomocup_lines(board, own_color=own_color))
+    if _valid_move_history(board, move_history):
+        commands.extend(move_history_to_gomocup_lines(move_history or [], own_color=own_color))
+    else:
+        commands.extend(board_to_gomocup_lines(board, own_color=own_color))
     commands.append("DONE")
     return "\n".join(commands) + "\n"
 
@@ -212,10 +266,20 @@ class GomocupEngine:
     timeout_ms: int = ENGINE_THINK_TIMEOUT_MS
     settings: EngineSettings = EngineSettings()
 
-    def recommend(self, board: np.ndarray, own_color: int = WHITE) -> tuple[int, int] | None:
-        return self.analyze(board, own_color=own_color).move
+    def recommend(
+        self,
+        board: np.ndarray,
+        own_color: int = WHITE,
+        move_history: list[tuple[int, int, int]] | None = None,
+    ) -> tuple[int, int] | None:
+        return self.analyze(board, own_color=own_color, move_history=move_history).move
 
-    def analyze(self, board: np.ndarray, own_color: int = WHITE) -> EngineAnalysis:
+    def analyze(
+        self,
+        board: np.ndarray,
+        own_color: int = WHITE,
+        move_history: list[tuple[int, int, int]] | None = None,
+    ) -> EngineAnalysis:
         path = Path(self.executable_path)
         if not path.exists():
             raise FileNotFoundError(f"引擎不存在：{self.executable_path}")
@@ -226,6 +290,7 @@ class GomocupEngine:
             timeout_ms=self.timeout_ms,
             settings=self.settings,
             include_start=True,
+            move_history=move_history,
         )
 
         process = subprocess.run(
@@ -287,6 +352,7 @@ class PersistentGomocupEngine:
         own_color: int = WHITE,
         settings: EngineSettings | None = None,
         timeout_ms: int | None = None,
+        move_history: list[tuple[int, int, int]] | None = None,
     ) -> EngineAnalysis:
         with self._lock:
             self.settings = settings or self.settings
@@ -299,6 +365,7 @@ class PersistentGomocupEngine:
                 timeout_ms=self.timeout_ms,
                 settings=self.settings,
                 include_start=False,
+                move_history=move_history,
             )
             for command in payload.splitlines():
                 self._send(command)
@@ -310,8 +377,15 @@ class PersistentGomocupEngine:
         own_color: int = WHITE,
         settings: EngineSettings | None = None,
         timeout_ms: int | None = None,
+        move_history: list[tuple[int, int, int]] | None = None,
     ) -> tuple[int, int] | None:
-        return self.analyze(board, own_color=own_color, settings=settings, timeout_ms=timeout_ms).move
+        return self.analyze(
+            board,
+            own_color=own_color,
+            settings=settings,
+            timeout_ms=timeout_ms,
+            move_history=move_history,
+        ).move
 
     def close(self) -> None:
         process = self.process
@@ -354,13 +428,16 @@ class PersistentGomocupEngine:
         raise TimeoutError(f"引擎启动超时：{startup_lines}")
 
     def _read_analysis_lines(self) -> list[str]:
-        deadline = time.monotonic() + max(2.0, self.timeout_ms / 1000 + 3.0)
+        deadline = time.monotonic() + max(2.0, self.timeout_ms / 1000 + 1.0)
         lines: list[str] = []
         final_move_pattern = re.compile(r"^\s*\d+\s*,\s*\d+\s*$")
         while time.monotonic() < deadline:
             try:
                 line = self._lines.get(timeout=0.2)
             except queue.Empty:
+                process = self.process
+                if process is None or process.poll() is not None:
+                    raise RuntimeError("引擎进程已停止")
                 continue
             lines.append(line)
             if final_move_pattern.match(line):

@@ -111,7 +111,7 @@ def _projection_grid(mask: np.ndarray, grid_size: int) -> tuple[list[float], lis
         vertical_candidates = _projection_candidates(mask, axis=0, ratio=ratio)
         horizontal = _select_regular_grid(horizontal_candidates, grid_size)
         vertical = _select_regular_grid(vertical_candidates, grid_size)
-        logger.info(
+        logger.debug(
             "projection ratio=%.2f horizontal_candidates=%s vertical_candidates=%s selected_h=%s selected_v=%s",
             ratio,
             [round(v, 2) for v in horizontal_candidates],
@@ -131,10 +131,10 @@ def _detect_by_projection(gray: np.ndarray, grid_size: int) -> tuple[list[float]
 
     for threshold in sorted(set(thresholds)):
         dark_mask = (blurred <= threshold).astype(np.uint8)
-        logger.info("projection threshold=%s dark_pixels=%s", threshold, int(dark_mask.sum()))
+        logger.debug("projection threshold=%s dark_pixels=%s", threshold, int(dark_mask.sum()))
         horizontal, vertical = _projection_grid(dark_mask, grid_size)
         if len(horizontal) == grid_size and len(vertical) == grid_size:
-            logger.info("projection success threshold=%s", threshold)
+            logger.debug("projection success threshold=%s", threshold)
             return horizontal, vertical
 
     return [], []
@@ -201,7 +201,7 @@ def _detect_stones(image: np.ndarray, intersections: np.ndarray, horizontal_line
 
     black_positions = np.argwhere(stones == 1).tolist()
     white_positions = np.argwhere(stones == 2).tolist()
-    logger.info(
+    logger.debug(
         "stones detected black_count=%s white_count=%s black_positions=%s white_positions=%s radius=%s",
         len(black_positions),
         len(white_positions),
@@ -228,7 +228,7 @@ def _detect_by_hough(gray: np.ndarray, grid_size: int) -> tuple[list[float], lis
     )
 
     if lines is None:
-        logger.info("hough found no lines")
+        logger.debug("hough found no lines")
         return [], [], edges
 
     horizontal: list[float] = []
@@ -250,7 +250,7 @@ def _detect_by_hough(gray: np.ndarray, grid_size: int) -> tuple[list[float], lis
     tolerance = max(4.0, min_dim / 120)
     horizontal_lines = _select_regular_grid(_cluster_positions(horizontal, tolerance), grid_size)
     vertical_lines = _select_regular_grid(_cluster_positions(vertical, tolerance), grid_size)
-    logger.info(
+    logger.debug(
         "hough selected_h=%s selected_v=%s raw_h=%s raw_v=%s",
         [round(v, 2) for v in horizontal_lines],
         [round(v, 2) for v in vertical_lines],
@@ -262,21 +262,21 @@ def _detect_by_hough(gray: np.ndarray, grid_size: int) -> tuple[list[float], lis
 
 def detect_board(image: np.ndarray, grid_size: int = 15) -> BoardDetectionResult:
     if image is None or image.size == 0:
-        logger.info("detect_board empty image")
+        logger.debug("detect_board empty image")
         return BoardDetectionResult(False, [], [], np.empty((0, 0, 2), dtype=np.float32), method="empty")
 
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image.copy()
-    logger.info("detect_board image_shape=%s grid_size=%s", image.shape, grid_size)
+    logger.debug("detect_board image_shape=%s grid_size=%s", image.shape, grid_size)
     horizontal_lines, vertical_lines = _detect_by_projection(gray, grid_size)
     debug_edges = None
     method = "projection"
     if len(horizontal_lines) != grid_size or len(vertical_lines) != grid_size:
-        logger.info("projection incomplete; falling back to hough")
+        logger.debug("projection incomplete; falling back to hough")
         horizontal_lines, vertical_lines, debug_edges = _detect_by_hough(gray, grid_size)
         method = "hough"
 
     found = len(horizontal_lines) == grid_size and len(vertical_lines) == grid_size
-    logger.info(
+    logger.debug(
         "detect_board result found=%s method=%s horizontal=%s vertical=%s",
         found,
         method,
@@ -310,6 +310,7 @@ def draw_detection(
     image: np.ndarray,
     result: BoardDetectionResult,
     recommended_move: tuple[int, int] | None = None,
+    candidate_moves: list[tuple[int, int]] | None = None,
 ) -> np.ndarray:
     output = image.copy()
 
@@ -334,11 +335,33 @@ def draw_detection(
             color = (255, 255, 0) if result.stones[row, col] == 1 else (255, 0, 255)
             cv2.circle(output, center, radius, color, 3, cv2.LINE_AA)
 
+    step = _estimate_grid_step(result.horizontal_lines, result.vertical_lines)
+    marker_radius = max(10, int(round(step * 0.32)))
+
+    if candidate_moves:
+        for rank, move in enumerate(candidate_moves[1:6], start=2):
+            row, col = move
+            if move == recommended_move:
+                continue
+            if 0 <= row < result.intersections.shape[0] and 0 <= col < result.intersections.shape[1]:
+                center = tuple(np.round(result.intersections[row, col]).astype(int))
+                small_r = max(6, marker_radius - 4)
+                cv2.circle(output, center, small_r, (0, 180, 255), 2, cv2.LINE_AA)
+                cv2.putText(
+                    output,
+                    str(rank),
+                    (center[0] - 5, center[1] + 5),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.45,
+                    (0, 180, 255),
+                    1,
+                    cv2.LINE_AA,
+                )
+
     if recommended_move is not None:
         row, col = recommended_move
         if 0 <= row < result.intersections.shape[0] and 0 <= col < result.intersections.shape[1]:
             center = tuple(np.round(result.intersections[row, col]).astype(int))
-            marker_radius = max(10, int(round(_estimate_grid_step(result.horizontal_lines, result.vertical_lines) * 0.32)))
             cv2.circle(output, center, marker_radius, (255, 80, 0), 4, cv2.LINE_AA)
             cv2.drawMarker(
                 output,

@@ -17,17 +17,79 @@ from wuziqi_detector.engine import (
     CANDIDATE_RANGES,
     ENGINE_THINK_TIMEOUT_MS,
     TOTAL_THINK_BUDGET_MS,
+    EngineAnalysis,
     EngineSettings,
-    GomocupEngine,
+    PersistentGomocupEngine,
     apply_engine_settings_to_config_file,
     discover_engine_path,
 )
-from wuziqi_detector.game_logic import BLACK, WHITE, classify_board_change, format_move, tactical_recommendation
+from wuziqi_detector.game_logic import (
+    BLACK,
+    WHITE,
+    classify_board_change,
+    format_move,
+    tactical_recommendation,
+    update_move_history,
+)
 from wuziqi_detector.logging_utils import configure_logging
 from wuziqi_detector.screen_capture import crop_scaled_region, normalize_rect, pil_image_to_bgr, scale_rect
 
 
 logger = logging.getLogger(__name__)
+
+MOUSEEVENTF_LEFTDOWN = 0x0002
+MOUSEEVENTF_LEFTUP = 0x0004
+
+
+def format_move_sequence(moves, limit=5, separator=" -> "):
+    shown = list(moves[:limit])
+    text = separator.join(format_move(move) for move in shown)
+    if len(moves) > limit:
+        text += " ..."
+    return text or "无"
+
+
+def format_analysis_summary(analysis: EngineAnalysis | None) -> str:
+    if analysis is None:
+        return ""
+
+    parts: list[str] = []
+    if analysis.lines:
+        latest = analysis.lines[0]
+        parts.append(f"评估：{latest.eval_text}（深度 {latest.depth}）")
+        if latest.pv:
+            parts.append(f"主变：{format_move_sequence(latest.pv, limit=6)}")
+    if analysis.candidates:
+        parts.append(f"候选：{format_move_sequence(analysis.candidates, limit=5, separator='  ')}")
+    return "\n".join(parts)
+
+
+def screen_point_for_board_move(result, move, capture_scaled_rect):
+    if result is None or move is None or capture_scaled_rect is None:
+        return None
+    if not result.found or result.intersections is None:
+        return None
+
+    row, col = move
+    if not (0 <= row < result.intersections.shape[0] and 0 <= col < result.intersections.shape[1]):
+        return None
+
+    left, top, _right, _bottom = capture_scaled_rect
+    x, y = result.intersections[row, col]
+    return int(round(left + float(x))), int(round(top + float(y)))
+
+
+def click_screen_point(point):
+    if point is None:
+        return False
+    x, y = point
+    if os.name != "nt":
+        return False
+    user32 = ctypes.windll.user32
+    user32.SetCursorPos(int(x), int(y))
+    user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+    user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    return True
 
 
 def enable_windows_dpi_awareness():
@@ -112,9 +174,13 @@ class WuziqiDetectorApp(tk.Tk):
         self.last_selection_screen_size = None
         self.tracked_region_rect = None
         self.tracked_region_logical_size = None
+        self.last_capture_scaled_rect = None
         self.continuous_after_id = None
         self.continuous_interval_ms = 800
+        self.auto_played_request_id = None
+        self.auto_play_pending_move = None
         self.previous_board = None
+        self.move_history = []
         self.engine_path = None
         self.recommended_move = None
         self.recommendation_source = "无"
@@ -123,6 +189,9 @@ class WuziqiDetectorApp(tk.Tk):
         self.recommendation_request_id = 0
         self.pending_recommendation = None
         self.recommendation_results = queue.Queue()
+        self.candidate_moves: list[tuple[int, int]] = []
+        self.engine_analysis: EngineAnalysis | None = None
+        self._persistent_engine: PersistentGomocupEngine | None = None
         self.thinking_after_id = None
         self.thinking_started_at = None
         self.thinking_progress_var = tk.DoubleVar(value=0)
@@ -132,6 +201,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.hash_mb_var = tk.StringVar(value="128")
         self.candidate_range_var = tk.StringVar(value="三圈半（推荐）")
         self.own_color_var = tk.StringVar(value="white")
+        self.auto_play_enabled_var = tk.BooleanVar(value=False)
         self.show_result = tk.BooleanVar(value=True)
         self.status_var = tk.StringVar(value="请选择一张五子棋棋盘图片。")
 
@@ -229,8 +299,14 @@ class WuziqiDetectorApp(tk.Tk):
             variable=self.show_result,
             command=self.refresh_preview,
         ).grid(row=9, column=0, sticky="w", pady=(14, 4))
+        ttk.Checkbutton(
+            sidebar,
+            text="自动落子（需先框选）",
+            variable=self.auto_play_enabled_var,
+            command=self.on_auto_play_changed,
+        ).grid(row=10, column=0, sticky="w", pady=4)
 
-        ttk.Separator(sidebar).grid(row=10, column=0, sticky="ew", pady=14)
+        ttk.Separator(sidebar).grid(row=11, column=0, sticky="ew", pady=14)
 
         notes = (
             "算法流程：\n"
@@ -240,10 +316,10 @@ class WuziqiDetectorApp(tk.Tk):
             "4. 横纵线聚类成 15x15\n"
             "5. 计算交点并绘制结果"
         )
-        ttk.Label(sidebar, text=notes, justify="left", wraplength=220).grid(row=11, column=0, sticky="w")
+        ttk.Label(sidebar, text=notes, justify="left", wraplength=220).grid(row=12, column=0, sticky="w")
 
-        ttk.Separator(sidebar).grid(row=12, column=0, sticky="ew", pady=14)
-        ttk.Label(sidebar, textvariable=self.status_var, justify="left", wraplength=230).grid(row=13, column=0, sticky="w")
+        ttk.Separator(sidebar).grid(row=13, column=0, sticky="ew", pady=14)
+        ttk.Label(sidebar, textvariable=self.status_var, justify="left", wraplength=230).grid(row=14, column=0, sticky="w")
 
         preview_frame = ttk.Frame(self, padding=(0, 18, 18, 18))
         preview_frame.grid(row=0, column=1, sticky="nsew")
@@ -273,6 +349,11 @@ class WuziqiDetectorApp(tk.Tk):
 
         self.image_bgr = image
         self.result_image_bgr = None
+        self.engine_analysis = None
+        self.last_capture_scaled_rect = None
+        self.auto_played_request_id = None
+        self.auto_play_pending_move = None
+        self.move_history = []
         logger.info("opened image path=%s shape=%s", file_path, image.shape)
         self.status_var.set(f"已打开：{Path(file_path).name}\n点击“开始检测”查看结果。")
         self.refresh_preview()
@@ -295,7 +376,7 @@ class WuziqiDetectorApp(tk.Tk):
             result = detect_board(self.image_bgr)
             self.last_detection_result = result
             elapsed_ms = (time.perf_counter() - start_time) * 1000
-            logger.info(
+            logger.debug(
                 "ui detection completed found=%s method=%s elapsed_ms=%.2f horizontal_count=%s vertical_count=%s",
                 result.found,
                 result.method,
@@ -304,7 +385,7 @@ class WuziqiDetectorApp(tk.Tk):
                 len(result.vertical_lines),
             )
             self._update_recommendation(result)
-            self.result_image_bgr = draw_detection(self.image_bgr, result, self.recommended_move)
+            self.result_image_bgr = draw_detection(self.image_bgr, result, self.recommended_move, self.candidate_moves)
 
             if result.found:
                 point_count = result.intersections.reshape(-1, 2).shape[0]
@@ -312,7 +393,7 @@ class WuziqiDetectorApp(tk.Tk):
                 white_count = int((result.stones == 2).sum()) if result.stones is not None else 0
                 black_positions = np.argwhere(result.stones == 1).tolist() if result.stones is not None else []
                 white_positions = np.argwhere(result.stones == 2).tolist() if result.stones is not None else []
-                logger.info(
+                logger.debug(
                     "ui stones black_count=%s white_count=%s black_positions=%s white_positions=%s",
                     black_count,
                     white_count,
@@ -329,6 +410,7 @@ class WuziqiDetectorApp(tk.Tk):
                     f"推荐来源：{self.recommendation_source}\n"
                     f"思考预算：{TOTAL_THINK_BUDGET_MS // 1000}s（引擎最多 {ENGINE_THINK_TIMEOUT_MS // 1000}s）\n"
                     f"线程/Hash：{self._engine_settings().thread_num} / {self._engine_settings().hash_mb}MB"
+                    + (f"\n{format_analysis_summary(self.engine_analysis)}" if self.engine_analysis else "")
                 )
             else:
                 self.status_var.set(
@@ -346,9 +428,15 @@ class WuziqiDetectorApp(tk.Tk):
     def select_screen_region(self):
         self.stop_continuous_detection()
         self.previous_board = None
+        self.move_history = []
         self.recommended_move = None
         self.recommendation_source = "无"
         self.recommendation_note = "等待棋盘检测"
+        self.candidate_moves = []
+        self.engine_analysis = None
+        self.last_capture_scaled_rect = None
+        self.auto_played_request_id = None
+        self.auto_play_pending_move = None
         self.status_var.set("请在屏幕上拖拽框选五子棋棋盘区域。")
         self.iconify()
         self.after(250, self._open_screen_selection_overlay)
@@ -380,7 +468,7 @@ class WuziqiDetectorApp(tk.Tk):
             self.tracked_region_rect,
             self.tracked_region_logical_size,
         )
-        logger.info(
+        logger.debug(
             "screen captured logical_rect=%s logical_size=%s physical_size=%s scaled_rect=%s crop_size=%s",
             self.tracked_region_rect,
             self.tracked_region_logical_size,
@@ -390,6 +478,7 @@ class WuziqiDetectorApp(tk.Tk):
         )
         self.image_bgr = pil_image_to_bgr(screenshot)
         self.result_image_bgr = None
+        self.last_capture_scaled_rect = scaled_rect
         left, top, right, bottom = scaled_rect
         self.status_var.set(f"持续检测中：{right - left} x {bottom - top}")
         return True
@@ -455,6 +544,9 @@ class WuziqiDetectorApp(tk.Tk):
 
         board = result.stones.copy()
         own_color = self._own_color()
+        if self.auto_play_pending_move is not None and board[self.auto_play_pending_move] == own_color:
+            logger.info("auto play move confirmed move=%s", self.auto_play_pending_move)
+            self.auto_play_pending_move = None
         change = classify_board_change(self.previous_board, board, own_color, self.recommended_move)
         logger.info(
             "board_change kind=%s move=%s added=%s removed=%s own_color=%s",
@@ -464,6 +556,8 @@ class WuziqiDetectorApp(tk.Tk):
             change.diff.removed,
             own_color,
         )
+        self.move_history = update_move_history(self.move_history, change, board)
+        logger.info("move_history length=%s tail=%s", len(self.move_history), self.move_history[-8:])
 
         if change.kind in {"initial", "normal_opponent_move", "undo_detected", "board_changed_many"}:
             if change.kind == "normal_opponent_move":
@@ -474,31 +568,36 @@ class WuziqiDetectorApp(tk.Tk):
                 self.recommendation_note = "棋盘变化较多，已按当前局面重算"
             else:
                 self.recommendation_note = "初始局面推荐"
-            self._start_recommendation(board, own_color, self.recommendation_note)
+            self._start_recommendation(board, own_color, self.recommendation_note, self.move_history)
         elif change.kind == "own_move_confirmed":
             self._cancel_recommendation()
             self.recommended_move = None
             self.recommendation_source = "等待对方落子"
             self.recommendation_note = f"我方落子已确认：{format_move(change.move)}"
+            self.candidate_moves = []
+            self.engine_analysis = None
+            self.auto_play_pending_move = None
         elif change.kind == "no_change" and self.recommended_move is None and not self.recommendation_in_progress:
             self.recommendation_source = "等待对方落子"
 
         self.previous_board = board
 
-    def _start_recommendation(self, board, own_color, note):
+    def _start_recommendation(self, board, own_color, note, move_history=None):
         if self.recommendation_in_progress:
-            self.pending_recommendation = (board.copy(), own_color, note)
-            logger.info("recommendation queued while previous thinking is running note=%s", note)
-            return
+            logger.info("recommendation replaced running search note=%s", note)
+            self._cancel_recommendation()
 
         self.recommendation_request_id += 1
         request_id = self.recommendation_request_id
         settings = self._engine_settings()
         engine_path = self.engine_path
+        history_snapshot = list(move_history or [])
         self.recommendation_in_progress = True
         self.recommendation_note = f"{note}；正在思考"
         self.recommendation_source = "思考中"
         self.recommended_move = None
+        self.candidate_moves = []
+        self.engine_analysis = None
         self._start_thinking_progress()
         self.refresh_preview()
 
@@ -511,24 +610,33 @@ class WuziqiDetectorApp(tk.Tk):
         )
         thread = threading.Thread(
             target=self._recommendation_worker,
-            args=(request_id, board.copy(), own_color, engine_path, settings),
+            args=(request_id, board.copy(), own_color, engine_path, settings, history_snapshot),
             daemon=True,
         )
         thread.start()
 
-    def _recommendation_worker(self, request_id, board, own_color, engine_path, settings):
+    def _recommendation_worker(self, request_id, board, own_color, engine_path, settings, move_history):
         started_at = time.perf_counter()
         try:
-            move, source, status, urgent_moves, engine_move = self._compute_recommendation(
+            move, source, status, urgent_moves, engine_move, candidates, analysis = self._compute_recommendation(
                 board,
                 own_color,
                 engine_path,
                 settings,
+                move_history,
             )
             error = None
         except Exception as exc:
             logger.exception("recommendation worker failed: %s", exc)
-            move, source, status, urgent_moves, engine_move = None, "计算失败", "error", [], None
+            move, source, status, urgent_moves, engine_move, candidates, analysis = (
+                None,
+                "计算失败",
+                "error",
+                [],
+                None,
+                [],
+                None,
+            )
             error = str(exc)
         elapsed_ms = (time.perf_counter() - started_at) * 1000
         self.recommendation_results.put(
@@ -539,40 +647,72 @@ class WuziqiDetectorApp(tk.Tk):
                 "status": status,
                 "urgent_moves": urgent_moves,
                 "engine_move": engine_move,
+                "candidates": candidates,
+                "analysis": analysis,
                 "elapsed_ms": elapsed_ms,
                 "error": error,
             }
         )
 
-    def _compute_recommendation(self, board, own_color, engine_path, settings):
-        pre_guard = tactical_recommendation(board, engine_move=None, own_color=own_color)
+    def _close_engine_session(self):
+        if self._persistent_engine is not None:
+            self._persistent_engine.close()
+            self._persistent_engine = None
+
+    def _get_persistent_engine(self, engine_path: str | None) -> PersistentGomocupEngine | None:
+        if engine_path is None:
+            return None
+        if self._persistent_engine is None or self._persistent_engine.executable_path != engine_path:
+            self._close_engine_session()
+            self._persistent_engine = PersistentGomocupEngine(
+                engine_path, timeout_ms=ENGINE_THINK_TIMEOUT_MS
+            )
+        return self._persistent_engine
+
+    def _compute_recommendation(self, board, own_color, engine_path, settings, move_history=None):
+        deadline = time.perf_counter() + TOTAL_THINK_BUDGET_MS / 1000
+        pre_guard = tactical_recommendation(board, engine_move=None, own_color=own_color, deadline=deadline)
         if pre_guard.status != "fallback":
             source = self._recommendation_source_text(pre_guard.status, None)
-            return pre_guard.move, source, pre_guard.status, pre_guard.urgent_moves, pre_guard.engine_move
+            return pre_guard.move, source, pre_guard.status, pre_guard.urgent_moves, pre_guard.engine_move, [], None
 
         engine_move = None
         engine_source = None
-        if engine_path:
+        candidates: list[tuple[int, int]] = []
+        analysis = None
+        engine = self._get_persistent_engine(engine_path)
+        if engine is not None:
             try:
                 config_path = apply_engine_settings_to_config_file(engine_path, settings)
                 if config_path is not None:
                     logger.info("engine config updated path=%s settings=%s", config_path, settings)
-                engine_move = GomocupEngine(
-                    engine_path,
-                    timeout_ms=ENGINE_THINK_TIMEOUT_MS,
-                    settings=settings,
-                ).recommend(
+                remaining_ms = int((deadline - time.perf_counter()) * 1000) - 2000
+                engine_timeout_ms = max(1000, min(ENGINE_THINK_TIMEOUT_MS, remaining_ms))
+                analysis = engine.analyze(
                     board,
                     own_color=own_color,
+                    settings=settings,
+                    timeout_ms=engine_timeout_ms,
+                    move_history=move_history,
                 )
+                engine_move = analysis.move
+                candidates = analysis.candidates
                 if engine_move is not None:
                     engine_source = f"引擎：{Path(engine_path).name}"
             except Exception as exc:
                 logger.exception("engine recommendation failed: %s", exc)
 
-        recommendation = tactical_recommendation(board, engine_move=engine_move, own_color=own_color)
+        recommendation = tactical_recommendation(board, engine_move=engine_move, own_color=own_color, deadline=deadline)
         source = self._recommendation_source_text(recommendation.status, engine_source)
-        return recommendation.move, source, recommendation.status, recommendation.urgent_moves, recommendation.engine_move
+        return (
+            recommendation.move,
+            source,
+            recommendation.status,
+            recommendation.urgent_moves,
+            recommendation.engine_move,
+            candidates,
+            analysis,
+        )
 
     def _poll_recommendation_results(self):
         while True:
@@ -592,14 +732,16 @@ class WuziqiDetectorApp(tk.Tk):
         self._stop_thinking_progress(result["elapsed_ms"])
 
         if self.pending_recommendation is not None:
-            board, own_color, note = self.pending_recommendation
+            board, own_color, note, move_history = self.pending_recommendation
             self.pending_recommendation = None
             logger.info("starting queued recommendation after request_id=%s", result["request_id"])
-            self._start_recommendation(board, own_color, note)
+            self._start_recommendation(board, own_color, note, move_history)
             return
 
         self.recommended_move = result["move"]
         self.recommendation_source = result["source"]
+        self.candidate_moves = result.get("candidates", [])
+        self.engine_analysis = result.get("analysis")
         if result["error"]:
             self.recommendation_note = f"思考失败：{result['error']}"
         else:
@@ -619,16 +761,57 @@ class WuziqiDetectorApp(tk.Tk):
             format_move(self.recommended_move),
             self.recommendation_source,
         )
+        analysis_summary = format_analysis_summary(self.engine_analysis)
         self.status_var.set(
             f"思考完成\n推荐落点：{format_move(self.recommended_move)}\n"
             f"推荐来源：{self.recommendation_source}\n用时：{result['elapsed_ms'] / 1000:.1f}s"
+            + (f"\n{analysis_summary}" if analysis_summary else "")
         )
+        self._maybe_auto_play_recommendation(result)
         if self.image_bgr is not None and self.last_detection_result is not None:
-            self.result_image_bgr = draw_detection(self.image_bgr, self.last_detection_result, self.recommended_move)
+            self.result_image_bgr = draw_detection(self.image_bgr, self.last_detection_result, self.recommended_move, self.candidate_moves)
         self.refresh_preview()
+
+    def _maybe_auto_play_recommendation(self, result):
+        if not self.auto_play_enabled_var.get():
+            return
+        request_id = result.get("request_id")
+        if request_id == self.auto_played_request_id:
+            return
+        if self.auto_play_pending_move is not None:
+            logger.info("auto play skipped while waiting for move confirmation move=%s", self.auto_play_pending_move)
+            return
+        move = result.get("move")
+        if move is None:
+            return
+        if self.continuous_after_id is None:
+            logger.info("auto play skipped because continuous detection is not running")
+            return
+
+        point = screen_point_for_board_move(self.last_detection_result, move, self.last_capture_scaled_rect)
+        if point is None:
+            logger.info("auto play skipped because screen point is unavailable move=%s", move)
+            return
+
+        try:
+            self._click_screen_point(point)
+        except Exception as exc:
+            logger.exception("auto play click failed: %s", exc)
+            self.status_var.set(f"{self.status_var.get()}\n自动落子失败：{exc}")
+            return
+
+        self.auto_played_request_id = request_id
+        self.auto_play_pending_move = move
+        logger.info("auto play clicked request_id=%s move=%s point=%s", request_id, move, point)
+        self.status_var.set(f"{self.status_var.get()}\n自动落子：已点击 {point[0]}, {point[1]}")
+
+    def _click_screen_point(self, point):
+        if not click_screen_point(point):
+            raise RuntimeError("当前系统不支持屏幕点击")
 
     def _cancel_recommendation(self):
         self.pending_recommendation = None
+        self._close_engine_session()
         if self.recommendation_in_progress:
             self.recommendation_request_id += 1
             self.recommendation_in_progress = False
@@ -689,6 +872,7 @@ class WuziqiDetectorApp(tk.Tk):
     def on_engine_settings_changed(self):
         settings = self._engine_settings()
         logger.info("engine settings changed settings=%s", settings)
+        self._close_engine_session()
         if self.engine_path:
             try:
                 config_path = apply_engine_settings_to_config_file(self.engine_path, settings)
@@ -697,6 +881,17 @@ class WuziqiDetectorApp(tk.Tk):
             except Exception as exc:
                 logger.exception("engine settings update failed: %s", exc)
                 self.status_var.set(f"引擎设置写入失败：{exc}")
+
+    def on_auto_play_changed(self):
+        self.auto_played_request_id = None
+        if not self.auto_play_enabled_var.get():
+            self.auto_play_pending_move = None
+        enabled = self.auto_play_enabled_var.get()
+        logger.info("auto play changed enabled=%s", enabled)
+        if enabled:
+            self.status_var.set("自动落子已开启")
+        else:
+            self.status_var.set("自动落子已关闭")
 
     def _recommendation_source_text(self, status, engine_source):
         if status == "win_now":
@@ -714,9 +909,14 @@ class WuziqiDetectorApp(tk.Tk):
     def on_color_changed(self):
         self._cancel_recommendation()
         self.previous_board = None
+        self.move_history = []
         self.recommended_move = None
         self.recommendation_source = "无"
         self.recommendation_note = "切换我方颜色后等待重新检测"
+        self.candidate_moves = []
+        self.engine_analysis = None
+        self.auto_played_request_id = None
+        self.auto_play_pending_move = None
         logger.info("own color changed own_color=%s", self._own_color())
         self.status_var.set(f"已切换我方：{self._own_color_text()}")
 
@@ -737,6 +937,7 @@ class WuziqiDetectorApp(tk.Tk):
 
     def on_close(self):
         self.stop_continuous_detection()
+        self._close_engine_session()
         self.destroy()
 
     def refresh_preview(self):

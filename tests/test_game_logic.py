@@ -1,4 +1,5 @@
 import numpy as np
+import time
 
 from wuziqi_detector.game_logic import (
     BLACK,
@@ -10,6 +11,7 @@ from wuziqi_detector.game_logic import (
     newest_move,
     opponent_color,
     tactical_recommendation,
+    update_move_history,
     winning_moves,
 )
 
@@ -102,6 +104,49 @@ def test_classify_board_change_detects_many_changes():
     change = classify_board_change(previous, current, own_color=WHITE)
 
     assert change.kind == "board_changed_many"
+
+
+def test_update_move_history_appends_single_detected_move():
+    previous = np.zeros((15, 15), dtype=np.uint8)
+    current = previous.copy()
+    current[7, 7] = BLACK
+    change = classify_board_change(previous, current, own_color=WHITE)
+
+    history = update_move_history([], change, current)
+
+    assert history == [(7, 7, BLACK)]
+
+
+def test_update_move_history_orders_two_same_frame_moves_by_turn():
+    previous = np.zeros((15, 15), dtype=np.uint8)
+    previous[7, 7] = BLACK
+    previous[8, 8] = WHITE
+    current = previous.copy()
+    current[3, 9] = BLACK
+    current[6, 11] = WHITE
+    change = classify_board_change(previous, current, own_color=BLACK)
+
+    history = update_move_history([(7, 7, BLACK), (8, 8, WHITE)], change, current)
+
+    assert history == [
+        (7, 7, BLACK),
+        (8, 8, WHITE),
+        (3, 9, BLACK),
+        (6, 11, WHITE),
+    ]
+
+
+def test_update_move_history_removes_undone_stones():
+    previous = np.zeros((15, 15), dtype=np.uint8)
+    previous[7, 7] = BLACK
+    previous[8, 8] = WHITE
+    current = previous.copy()
+    current[8, 8] = 0
+    change = classify_board_change(previous, current, own_color=BLACK)
+
+    history = update_move_history([(7, 7, BLACK), (8, 8, WHITE)], change, current)
+
+    assert history == [(7, 7, BLACK)]
 
 
 def test_choose_fallback_move_prefers_center_when_empty():
@@ -201,6 +246,20 @@ def test_tactical_recommendation_rejects_engine_move_that_allows_forcing_threat_
 
     assert recommendation.status == "threat_guard"
     assert recommendation.move in {(9, 6), (10, 1), (10, 4)}
+
+
+def test_tactical_recommendation_uses_engine_move_when_threat_guard_deadline_expired():
+    board = np.zeros((15, 15), dtype=np.uint8)
+
+    recommendation = tactical_recommendation(
+        board,
+        engine_move=(7, 7),
+        own_color=BLACK,
+        deadline=time.perf_counter() - 0.1,
+    )
+
+    assert recommendation.status == "engine"
+    assert recommendation.move == (7, 7)
 
 
 def test_format_move_uses_one_based_human_coordinates():

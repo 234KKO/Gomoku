@@ -9,9 +9,11 @@ from wuziqi_detector.engine import (
     EngineAnalysis,
     EngineLine,
     GomocupEngine,
+    _build_board_payload,
     apply_engine_settings_to_config_text,
     board_to_gomocup_lines,
     discover_engine_path,
+    move_history_to_gomocup_lines,
     parse_analysis_lines,
     parse_engine_move,
 )
@@ -40,6 +42,41 @@ def test_board_to_gomocup_lines_maps_black_as_own_when_requested():
     assert "9,7,2" in lines
 
 
+def test_move_history_to_gomocup_lines_preserves_play_order():
+    history = [
+        (8, 10, BLACK),
+        (5, 11, WHITE),
+        (3, 9, BLACK),
+    ]
+
+    lines = move_history_to_gomocup_lines(history, own_color=BLACK)
+
+    assert lines == ["10,8,1", "11,5,2", "9,3,1"]
+
+
+def test_build_board_payload_uses_move_history_when_available():
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[3, 9] = BLACK
+    board[5, 11] = WHITE
+    board[8, 10] = BLACK
+    history = [
+        (8, 10, BLACK),
+        (5, 11, WHITE),
+        (3, 9, BLACK),
+    ]
+
+    payload = _build_board_payload(
+        board,
+        own_color=BLACK,
+        timeout_ms=ENGINE_THINK_TIMEOUT_MS,
+        settings=EngineSettings(),
+        include_start=False,
+        move_history=history,
+    )
+
+    assert payload.splitlines()[-4:] == ["10,8,1", "11,5,2", "9,3,1", "DONE"]
+
+
 def test_parse_engine_move_reads_x_y_as_row_col():
     assert parse_engine_move("9,7") == (7, 9)
     assert parse_engine_move("MESSAGE thinking\n9,7\n") == (7, 9)
@@ -62,11 +99,41 @@ def test_parse_analysis_lines_reads_latest_eval_and_principal_variation():
     assert analysis.candidates == [(7, 5), (9, 7)]
 
 
-def test_engine_defaults_to_18_second_search_inside_30_second_budget():
+def test_parse_analysis_lines_reads_real_rapfi_pipe_format():
+    output = "\n".join(
+        [
+            "MESSAGE Depth 20-26 | Eval -436 | Time 1611ms | H7 G7 I10",
+            "MESSAGE Depth 21-30 | Eval -380 | Time 2545ms | G9 I10 H10",
+            "6,8",
+        ]
+    )
+
+    analysis = parse_analysis_lines(output.splitlines())
+
+    assert analysis.move == (8, 6)
+    assert analysis.lines[0] == EngineLine(depth="21-30", eval_text="-380", pv=[(8, 6), (9, 8), (9, 7)])
+    assert analysis.lines[1] == EngineLine(depth="20-26", eval_text="-436", pv=[(6, 7), (6, 6), (9, 8)])
+    assert analysis.candidates == [(8, 6), (6, 7)]
+
+
+def test_persistent_board_payload_does_not_send_extra_begin_after_done():
+    payload = _build_board_payload(
+        np.zeros((15, 15), dtype=np.uint8),
+        own_color=WHITE,
+        timeout_ms=ENGINE_THINK_TIMEOUT_MS,
+        settings=EngineSettings(),
+        include_start=False,
+    )
+
+    assert payload.splitlines()[-2:] == ["BOARD", "DONE"]
+    assert "BEGIN" not in payload.splitlines()
+
+
+def test_engine_defaults_to_12_second_search_inside_15_second_budget():
     engine = GomocupEngine("engine.exe")
 
-    assert TOTAL_THINK_BUDGET_MS == 30000
-    assert ENGINE_THINK_TIMEOUT_MS == 18000
+    assert TOTAL_THINK_BUDGET_MS == 15000
+    assert ENGINE_THINK_TIMEOUT_MS == 12000
     assert engine.timeout_ms == ENGINE_THINK_TIMEOUT_MS
 
 
@@ -81,8 +148,8 @@ def test_engine_uses_outer_timeout_long_enough_for_engine_budget(tmp_path):
 
         assert engine.recommend(np.zeros((15, 15), dtype=np.uint8)) == (7, 9)
 
-    assert run.call_args.kwargs["timeout"] >= 20
-    assert run.call_args.kwargs["timeout"] < 30
+    assert run.call_args.kwargs["timeout"] >= 14
+    assert run.call_args.kwargs["timeout"] < 20
 
 
 def test_engine_settings_update_rapfi_config_text():
@@ -115,7 +182,7 @@ def test_engine_recommend_sends_runtime_settings_to_gomocup(tmp_path):
         engine.recommend(np.zeros((15, 15), dtype=np.uint8))
 
     payload = run.call_args.kwargs["input"]
-    assert "INFO timeout_turn 18000" in payload
+    assert "INFO timeout_turn 12000" in payload
     assert "INFO thread_num 8" in payload
     assert "INFO max_memory 128" in payload
 
