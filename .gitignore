@@ -6,5 +6,11 @@ __pycache__/
 .venv/
 venv/
 .env
+
+# 运行日志（含轮转）
 logs/
 *.log
+*.log.*
+
+# 本地参考项目，非运行时依赖
+gomoku-calculator-master/
