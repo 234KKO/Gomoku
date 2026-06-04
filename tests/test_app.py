@@ -94,6 +94,7 @@ def test_auto_play_clicks_once_for_finished_recommendation():
         stones=np.zeros((15, 15), dtype=np.uint8),
     )
     app.status_var = FakeStatus()
+    app._schedule_fast_redetect = lambda: None
     clicks = []
     app._click_screen_point = lambda point: clicks.append(point)
 
@@ -131,12 +132,56 @@ def test_auto_play_waits_for_own_move_confirmation_before_clicking_again():
     assert clicks == []
 
 
+def test_auto_play_clicks_existing_recommendation_when_enabled_after_finish():
+    class FakeVar:
+        def get(self):
+            return True
+
+    class FakeStatus:
+        def __init__(self):
+            self.messages = []
+
+        def get(self):
+            return self.messages[-1] if self.messages else ""
+
+        def set(self, value):
+            self.messages.append(value)
+
+    intersections = np.zeros((15, 15, 2), dtype=np.float32)
+    intersections[6, 8] = [80, 40]
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.auto_play_enabled_var = FakeVar()
+    app.auto_played_request_id = None
+    app.auto_play_pending_move = None
+    app.continuous_after_id = object()
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    app.last_detection_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=intersections,
+        stones=np.zeros((15, 15), dtype=np.uint8),
+    )
+    app.status_var = FakeStatus()
+    app.recommended_move = (6, 8)
+    app.recommendation_request_id = 21
+    app.recommendation_in_progress = False
+    app._schedule_fast_redetect = lambda: None
+    clicks = []
+    app._click_screen_point = lambda point: clicks.append(point)
+
+    app.on_auto_play_changed()
+
+    assert clicks == [(180, 240)]
+    assert app.auto_played_request_id == 21
+
+
 def test_compute_recommendation_passes_move_history_to_engine():
     class FakeEngine:
         def __init__(self):
             self.move_history = None
 
-        def analyze(self, board, own_color, settings, timeout_ms, move_history=None):
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
             self.move_history = move_history
             return EngineAnalysis(move=(7, 9), lines=[], candidates=[])
 
@@ -144,6 +189,7 @@ def test_compute_recommendation_passes_move_history_to_engine():
     engine = FakeEngine()
     app._get_persistent_engine = lambda _path: engine
     app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
 
     board = np.zeros((15, 15), dtype=np.uint8)
     history = [(7, 7, BLACK), (8, 8, WHITE)]

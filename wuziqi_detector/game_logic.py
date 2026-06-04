@@ -8,7 +8,7 @@ BLACK = 1
 WHITE = 2
 
 DIRECTIONS = ((1, 0), (0, 1), (1, 1), (1, -1))
-THREAT_SEARCH_DEPTH = 3
+THREAT_SEARCH_DEPTH = 4
 
 
 class ThreatSearchTimeout(RuntimeError):
@@ -209,6 +209,24 @@ def tactical_recommendation(
                     )
         except ThreatSearchTimeout:
             pass
+
+        # 额外检查：对方在所有候选点落子后能否形成必胜威胁
+        try:
+            if not _deadline_expired(deadline):
+                opponent_threats = _find_opponent_multi_threat_moves(board, own_color, deadline=deadline)
+                if opponent_threats:
+                    # 对方有多个威胁落点，尝试找到能同时防守的点
+                    blocking_move = _find_multi_threat_block(board, opponent_threats, own_color, deadline=deadline)
+                    if blocking_move is not None:
+                        return TacticalRecommendation(
+                            move=blocking_move,
+                            status="threat_guard",
+                            urgent_moves=opponent_threats,
+                            engine_move=engine_move,
+                        )
+        except ThreatSearchTimeout:
+            pass
+
         return TacticalRecommendation(
             move=engine_move,
             status="engine",
@@ -357,6 +375,52 @@ def _candidate_moves(board: np.ndarray, radius: int = 2) -> list[tuple[int, int]
                     if board[next_row, next_col] == EMPTY:
                         moves.add((next_row, next_col))
     return sorted(moves)
+
+
+def _find_opponent_multi_threat_moves(
+    board: np.ndarray,
+    own_color: int,
+    deadline: float | None = None,
+) -> list[tuple[int, int]]:
+    """找到对方能形成双威胁（一手下去产生 >=2 个必胜点）的落点。"""
+    opponent = opponent_color(own_color)
+    threat_moves: list[tuple[int, int]] = []
+    for move in _candidate_moves(board, radius=2):
+        _raise_if_deadline_expired(deadline)
+        simulated = board.copy()
+        simulated[move] = opponent
+        wins = winning_moves(simulated, opponent)
+        if len(wins) >= 2:
+            threat_moves.append(move)
+        if len(threat_moves) >= 3:
+            break
+    return threat_moves
+
+
+def _find_multi_threat_block(
+    board: np.ndarray,
+    opponent_threats: list[tuple[int, int]],
+    own_color: int,
+    deadline: float | None = None,
+) -> tuple[int, int] | None:
+    """找一个能阻止所有对方威胁点的防守点。"""
+    for candidate in _candidate_moves(board, radius=2):
+        _raise_if_deadline_expired(deadline)
+        simulated = board.copy()
+        simulated[candidate] = own_color
+        # 检查对方所有威胁点是否仍然有效
+        still_dangerous = False
+        for threat in opponent_threats:
+            if not _is_empty_point(simulated, threat):
+                continue
+            test = simulated.copy()
+            test[threat] = opponent_color(own_color)
+            if len(winning_moves(test, opponent_color(own_color))) >= 2:
+                still_dangerous = True
+                break
+        if not still_dangerous:
+            return candidate
+    return None
 
 
 def _deadline_expired(deadline: float | None) -> bool:

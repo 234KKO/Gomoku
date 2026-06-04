@@ -20,8 +20,9 @@ ENGINE_PRIORITY = (
     "pbrain-rapfi-windows-sse.exe",
 )
 
-TOTAL_THINK_BUDGET_MS = 15000
-ENGINE_THINK_TIMEOUT_MS = 12000
+TOTAL_THINK_BUDGET_MS = 20000
+ENGINE_THINK_TIMEOUT_MS = 17000
+MATCH_BUDGET_MS = 900000
 
 CANDIDATE_RANGES = {
     "二圈": "square2",
@@ -240,15 +241,26 @@ def _build_board_payload(
     settings: EngineSettings,
     include_start: bool,
     move_history: list[tuple[int, int, int]] | None = None,
+    match_budget_ms: int = MATCH_BUDGET_MS,
+    time_left_ms: int | None = None,
 ) -> str:
     commands: list[str] = []
     if include_start:
         commands.append("START 15")
+    if time_left_ms is None:
+        time_left_ms = match_budget_ms
     commands.extend(
         [
+            "INFO rule 0",
             f"INFO timeout_turn {timeout_ms}",
+            f"INFO timeout_match {match_budget_ms}",
+            f"INFO time_left {max(1, time_left_ms)}",
+            f"INFO max_depth 100",
             f"INFO thread_num {max(1, settings.thread_num)}",
-            f"INFO max_memory {max(1, settings.hash_mb)}",
+            f"INFO max_memory {max(1, settings.hash_mb) * 1024 * 1024}",
+            f"INFO hash_size {max(1, settings.hash_mb) * 1024}",
+            "INFO strength 100",
+            "INFO pondering 0",
             "BOARD",
         ]
     )
@@ -353,6 +365,7 @@ class PersistentGomocupEngine:
         settings: EngineSettings | None = None,
         timeout_ms: int | None = None,
         move_history: list[tuple[int, int, int]] | None = None,
+        time_left_ms: int | None = None,
     ) -> EngineAnalysis:
         with self._lock:
             self.settings = settings or self.settings
@@ -366,6 +379,7 @@ class PersistentGomocupEngine:
                 settings=self.settings,
                 include_start=False,
                 move_history=move_history,
+                time_left_ms=time_left_ms,
             )
             for command in payload.splitlines():
                 self._send(command)

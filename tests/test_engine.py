@@ -132,8 +132,8 @@ def test_persistent_board_payload_does_not_send_extra_begin_after_done():
 def test_engine_defaults_to_12_second_search_inside_15_second_budget():
     engine = GomocupEngine("engine.exe")
 
-    assert TOTAL_THINK_BUDGET_MS == 15000
-    assert ENGINE_THINK_TIMEOUT_MS == 12000
+    assert TOTAL_THINK_BUDGET_MS == 20000
+    assert ENGINE_THINK_TIMEOUT_MS == 17000
     assert engine.timeout_ms == ENGINE_THINK_TIMEOUT_MS
 
 
@@ -182,9 +182,11 @@ def test_engine_recommend_sends_runtime_settings_to_gomocup(tmp_path):
         engine.recommend(np.zeros((15, 15), dtype=np.uint8))
 
     payload = run.call_args.kwargs["input"]
-    assert "INFO timeout_turn 12000" in payload
+    assert "INFO timeout_turn 17000" in payload
     assert "INFO thread_num 8" in payload
-    assert "INFO max_memory 128" in payload
+    assert "INFO max_memory 134217728" in payload
+    assert "INFO hash_size 131072" in payload
+    assert "INFO strength 100" in payload
 
 
 def test_engine_analyze_returns_structured_result_from_subprocess_output(tmp_path):
