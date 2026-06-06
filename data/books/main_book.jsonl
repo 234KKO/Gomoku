@@ -1,0 +1,11 @@
+{"sequence":"h8","next":"g9","color":"white","weight":100,"source":"manual_legacy","verified":true}
+{"sequence":"h8g9g10","next":"h10","color":"white","weight":100,"source":"manual_legacy","verified":true}
+{"sequence":"h8g9g10h10f8","next":"g8","color":"white","weight":100,"source":"manual_legacy","verified":true}
+{"sequence":"h8g9g10h10f8g8f7","next":"f9","color":"white","weight":100,"source":"manual_legacy","verified":true}
+{"sequence":"h8g9g10h10f8g8e9","next":"g7","color":"white","weight":100,"source":"manual_legacy","verified":true}
+{"sequence":"h8g9g10h10f8g8e9g7f7","next":"e8","color":"white","weight":100,"source":"manual_legacy","verified":true}
+{"sequence":"h8g9g10h10f8g8e9g7f7e8g5","next":"f5","color":"white","weight":100,"source":"manual_legacy","verified":true}
+{"sequence":"h8g9f9","next":"g8","color":"white","weight":100,"source":"manual_legacy","verified":true}
+{"sequence":"h8g9g10h9i9","next":"i10","color":"white","weight":100,"source":"manual_legacy","verified":true}
+{"sequence":"h8g9f9g8g7","next":"f7","color":"white","weight":100,"source":"manual_legacy","verified":true}
+{"sequence":"h8g9f9g8g7f7e6","next":"f5","color":"white","weight":100,"source":"manual_legacy","verified":true}

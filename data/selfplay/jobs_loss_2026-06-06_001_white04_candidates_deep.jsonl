@@ -1,0 +1,3 @@
+{"id":"deep-loss-2026-06-06-001-white04-f8","source":"deep:loss-2026-06-06-001:white04_counter_scan_safe:F8","prefix":"h8g9f9f8","max_plies":40,"timeout_ms":7000}
+{"id":"deep-loss-2026-06-06-001-white04-g8","source":"deep:loss-2026-06-06-001:white04_counter_scan_safe:G8","prefix":"h8g9f9g8","max_plies":40,"timeout_ms":7000}
+{"id":"deep-loss-2026-06-06-001-white04-h9","source":"deep:loss-2026-06-06-001:white04_counter_scan_safe:H9","prefix":"h8g9f9h9","max_plies":40,"timeout_ms":7000}

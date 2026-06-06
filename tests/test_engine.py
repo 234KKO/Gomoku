@@ -1,3 +1,5 @@
+import threading
+import time
 from unittest.mock import patch
 
 import numpy as np
@@ -9,6 +11,7 @@ from wuziqi_detector.engine import (
     EngineAnalysis,
     EngineLine,
     GomocupEngine,
+    PersistentGomocupEngine,
     _build_board_payload,
     apply_engine_settings_to_config_text,
     board_to_gomocup_lines,
@@ -186,6 +189,7 @@ def test_engine_recommend_sends_runtime_settings_to_gomocup(tmp_path):
     assert "INFO thread_num 8" in payload
     assert "INFO max_memory 134217728" in payload
     assert "INFO hash_size 131072" in payload
+    assert "INFO caution_factor 3" in payload
     assert "INFO strength 100" in payload
 
 
@@ -203,6 +207,21 @@ def test_engine_analyze_returns_structured_result_from_subprocess_output(tmp_pat
     assert isinstance(analysis, EngineAnalysis)
     assert analysis.move == (9, 7)
     assert analysis.lines[0].pv[0] == (7, 5)
+
+
+def test_persistent_engine_waits_through_empty_startup_poll_until_ok():
+    engine = PersistentGomocupEngine("engine.exe")
+
+    def delayed_ready():
+        time.sleep(0.25)
+        engine._lines.put("OK")
+
+    thread = threading.Thread(target=delayed_ready)
+    thread.start()
+
+    engine._read_until_start_ready()
+
+    thread.join(timeout=1)
 
 
 def test_engine_raises_clear_error_when_path_missing():

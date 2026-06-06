@@ -1,0 +1,8 @@
+{"id":"confirm-white-mate-h8i9h6i10h7","source":"triage:candidates_loss_disadvantage:+M29","prefix":"h8i9h6i10h7","max_plies":36,"timeout_ms":3000}
+{"id":"confirm-white-mate-h8i9g7i10f7","source":"triage:candidates_loss_disadvantage:+M39","prefix":"h8i9g7i10f7","max_plies":36,"timeout_ms":3000}
+{"id":"confirm-white-mate-h8i9g7g9f6","source":"triage:candidates_loss_disadvantage:+M37","prefix":"h8i9g7g9f6","max_plies":36,"timeout_ms":3000}
+{"id":"confirm-white-mate-h8i9i7g9j6","source":"triage:candidates_loss_disadvantage:+M37","prefix":"h8i9i7g9j6","max_plies":36,"timeout_ms":3000}
+{"id":"confirm-survivor-h8i9j10h10k7","source":"triage:candidates_loss_disadvantage:max_plies_eval_33","prefix":"h8i9j10h10k7","max_plies":36,"timeout_ms":3000}
+{"id":"confirm-survivor-h8h9h6i10j8","source":"triage:candidates_loss_disadvantage:max_plies_eval_-102","prefix":"h8h9h6i10j8","max_plies":36,"timeout_ms":3000}
+{"id":"confirm-survivor-h8i9j6g8i7","source":"triage:candidates_loss_disadvantage:max_plies_eval_-99","prefix":"h8i9j6g8i7","max_plies":36,"timeout_ms":3000}
+{"id":"confirm-survivor-h8i9j6h9j8","source":"triage:candidates_loss_disadvantage:max_plies_eval_-165","prefix":"h8i9j6h9j8","max_plies":36,"timeout_ms":3000}

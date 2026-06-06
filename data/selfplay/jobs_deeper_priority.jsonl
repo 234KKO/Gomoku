@@ -1,0 +1,4 @@
+{"id":"deep-pending-black-advantage-h8i9g7g9f10","source":"deep:pending_counter_book:white_followup_+M49","prefix":"h8i9g7g9f10","max_plies":24,"timeout_ms":10000}
+{"id":"deep-balanced-survivor-h8i9i8g8h9","source":"deep:balanced_survivor_confirm:last_eval_-59","prefix":"h8i9i8g8h9","max_plies":40,"timeout_ms":7000}
+{"id":"deep-loss-disadvantage-survivor-h8i9j6g8i7","source":"deep:loss_disadvantage_confirm:last_eval_-88","prefix":"h8i9j6g8i7","max_plies":40,"timeout_ms":7000}
+{"id":"deep-loss-disadvantage-survivor-h8h9h6i10j8","source":"deep:loss_disadvantage_confirm:last_eval_-108","prefix":"h8h9h6i10j8","max_plies":40,"timeout_ms":7000}

@@ -1,0 +1,59 @@
+# Selfplay Summary
+
+Total jobs: 53
+
+| Job | Source | Stop | Initial | Final | Steps | Last Eval |
+| --- | --- | --- | --- | --- | ---: | --- |
+| candidate-h8h9j10i9g9 | user_opening_26_text:balanced | max_plies | h8h9j10i9g9 | h8h9j10i9g9i7i10h10g11k7g10g12j8k8j7j9k9h12j11f11k11i11h13i12f12l11j12l10 | 23 | -606 |
+| candidate-h8h9j10i9i8 | user_opening_26_text:balanced | forced_mate | h8h9j10i9i8 | h8h9j10i9i8j8g9i7k9k7l6l8h7g8j6g6f7j11f10i12i10k10h13h11i11h10g11 | 22 | +M47 |
+| candidate-h8h9j10i9i11 | user_opening_26_text:balanced | max_plies | h8h9j10i9i11 | h8h9j10i9i11k9j9j8h10i7l10j12k10i10i6j7g8i8k6k7h7l6m5j5j6f9e9g6 | 23 | -416 |
+| candidate-h8h9j10i9j8 | user_opening_26_text:balanced | max_plies | h8h9j10i9j8 | h8h9j10i9j8j7i8k8k9i7l10h7g7i10g8f8l7g9f9j12l9i11h10l8n9j9k12k11 | 23 | -595 |
+| candidate-h8h9j10i9j9 | user_opening_26_text:balanced | max_plies | h8h9j10i9j9 | h8h9j10i9j9j8k7i10i11j11g8h12k10i8i7j7g10g9f9h11h13f10g11i6k6h5g4j5 | 23 | -535 |
+| candidate-h8h9j10g8j9 | user_opening_26_text:balanced | forced_loss | h8h9j10g8j9 | h8h9j10g8j9i9 | 1 | -M26 |
+| candidate-h8h9j9g8j10 | user_opening_26_text:balanced | forced_loss | h8h9j9g8j10 | h8h9j9g8j10i9 | 1 | -M26 |
+| candidate-h8h9h7h6i9 | user_opening_26_text:balanced | forced_mate | h8h9h7h6i9 | h8h9h7h6i9g7f8i8j7g9g8i6j6k7h11g12j10i11k5j8j4i7g5k8l10 | 20 | +M65 |
+| candidate-h8h9h7h6i10 | user_opening_26_text:balanced | max_plies | h8h9h7h6i10 | h8h9h7h6i10i6i8j8g6j9k9j10j7g7f8e8i11i9k7l7k11k10f9g11j6i7g5i5 | 23 | -608 |
+| candidate-h8h9h7h6j8 | user_opening_26_text:balanced | forced_loss | h8h9h7h6j8 | h8h9h7h6j8g8g6j9f7i9g9i7i10i8i5g10f11k7j7l11k9e8f5f9 | 19 | -M38 |
+| candidate-h8i9j10h10j8 | user_opening_26_text:balanced | max_plies | h8i9j10h10j8 | h8i9j10h10j8i7i10j9k9l8k10m10g8k8j7f8f9f7g10g9e7h11e10d11f11j11i11h12 | 23 | -634 |
+| candidate-h8i9j10h9g9 | user_opening_26_text:balanced | max_plies | h8i9j10h9g9 | h8i9j10h9g9i7i10h10j8k8j7j9i5j5k9g8g6h4f5e4j11l11k10i12k6i6h7g5 | 23 | -193 |
+| candidate-h8i9j10h9i8 | user_opening_26_text:balanced | max_plies | h8i9j10h9i8 | h8i9j10h9i8j8g9i7k9k7l6l8h7g8j6g6h10i10f7f8j11j12i12h13m8l9g5l7 | 23 | -481 |
+| candidate-h8i9j10h9i10 | user_opening_26_text:balanced | max_plies | h8i9j10h9i10 | h8i9j10h9i10j8j9k10k7k8l8j6j7i7h6k9g11g10f11e11f8f9e9g7e8g8e7e10 | 23 | -238 |
+| candidate-h8i9j10h9i11 | user_opening_26_text:balanced | max_plies | h8i9j10h9i11 | h8i9j10h9i11k9j9j8h10i7l10j12k10i10i6j7g8i8k6k7h7j5j6l6m5f9e9g6 | 23 | -403 |
+| candidate-h8i9j10h9j8 | user_opening_26_text:balanced | max_plies | h8i9j10h9j8 | h8i9j10h9j8i8j9j7g10i10j11j12i11k9i6k11k6k10k8j6f9i13h14h12i12h11h13k7 | 23 | -452 |
+| candidate-h8i9j10h9j9 | user_opening_26_text:balanced | forced_loss | h8i9j10h9j9 | h8i9j10h9j9j8k7i10i11j11g8k10i7i12h13h12j12g9f9h7l8k9k13h10j6i5 | 21 | -M38 |
+| candidate-h8i9j10i7h10 | user_opening_26_text:balanced | forced_mate | h8i9j10i7h10 | h8i9j10i7h10i10i11h9k9i8i6h12g8j12j7i12g12h11l9 | 14 | +M35 |
+| candidate-h8i9j10i7i8 | user_opening_26_text:balanced | forced_loss | h8i9j10i7i8 | h8i9j10i7i8j8k9h10k7l8 | 5 | -M60 |
+| candidate-h8i9j10i7i10 | user_opening_26_text:balanced | max_plies | h8i9j10i7i10 | h8i9j10i7i10h10k9i11k10g9f8j8k7k8f9g8g7l9l8m10j7h6j12j6g6f7g11j13 | 23 | -551 |
+| candidate-h8i9j10i7k9 | user_opening_26_text:balanced | forced_mate | h8i9j10i7k9 | h8i9j10i7k9i11i8k8h7g6j11h10j12 | 8 | +M45 |
+| candidate-h8i9j10h11i8 | user_opening_26_text:balanced | max_plies | h8i9j10h11i8 | h8i9j10h11i8j8k10l11h9g10h7h10g11i12j13i10f10h12j12j11i11g6e8f8e9g12f13e11 | 23 | -277 |
+| candidate-h8i9j10h11i11 | user_opening_26_text:balanced | max_plies | h8i9j10h11i11 | h8i9j10h11i11k9h9h10j8i8j9j7i6f9f10g9e8g12g11h12h13e7f7f13e14g8g6h5 | 23 | -241 |
+| candidate-h8i9j10h11j8 | user_opening_26_text:balanced | forced_loss | h8i9j10h11j8 | h8i9j10h11j8k8j9j7 | 3 | -M30 |
+| candidate-h8i9j10h11j9 | user_opening_26_text:balanced | max_plies | h8i9j10h11j9 | h8i9j10h11j9j8h10i11j11i10i8h7i12k10g12h12d10e11e10f11g11f10g13g14f9e9f7d12 | 23 | -302 |
+| candidate-h8i9j9j8i7 | user_opening_26_text:balanced | forced_loss | h8i9j9j8i7 | h8i9j9j8i7h7g10g9f11h11e12h9h10e10f9f10d10c11k10k11l7l11j11i12 | 19 | -M26 |
+| candidate-h8i9j9j8i8 | user_opening_26_text:balanced | max_plies | h8i9j9j8i8 | h8i9j9j8i8h7k7k8g10f11f9e8j6i7i5h4h6g7f7i6j5j7l9g5g4f6e7m9 | 23 | -582 |
+| candidate-h8i9j9h7i7 | user_opening_26_text:balanced | max_plies | h8i9j9h7i7 | h8i9j9h7i7j8g10g9f11h11e12h9h10e10f9f10d10d11e8d8f12e11d12g12e6f7f6c6 | 23 | -582 |
+| candidate-h8i9j7i7i8 | user_opening_26_text:balanced | max_plies | h8i9j7i7i8 | h8i9j7i7i8j8k9h9k7k8l8m7m9n10f9f8g6f7g5h7e6f6e5e7g7f5f4g4 | 23 | -702 |
+| candidate-h8i9j6g9j9 | user_opening_26_text:balanced | max_plies | h8i9j6g9j9 | h8i9j6g9j9j8h10h7g10i10i7h9f9e8f7i5d10e10d8f8e9c7i12j13j11h13k10k11 | 23 | -534 |
+| candidate-h8i9j6i7h6 | user_opening_26_text:balanced | max_plies | h8i9j6i7h6 | h8i9j6i7h6i6i5h7k7l8g7j4f8e9g8i8i10g6j9k8h5f7e7g5d6c5h11g9 | 23 | -1867 |
+| candidate-h8i9j6i7i6 | user_opening_26_text:balanced | max_plies | h8i9j6i7i6 | h8i9j6i7i6h6j8j7k7k8j5k4f7h4f9g8e7i4j4h5j3j2h3g5i3g3f4d8 | 23 | -935 |
+| candidate-h8i9j6i7i8 | user_opening_26_text:balanced | max_plies | h8i9j6i7i8 | h8i9j6i7i8h6k9k7j8k8l7j7l9l8g7j9g8f8f9g9e7e8j11i12i10h9m8n10 | 23 | -725 |
+| candidate-h8i9j6i7k7 | user_opening_26_text:balanced | forced_loss | h8i9j6i7k7 | h8i9j6i7k7i5k8k6i8j8k9k10l9l7m10n11m9n9m8m7g10n10n8h9f9e8f10m12 | 23 | -M54 |
+| candidate-h8i9j6g8h9 | user_opening_26_text:balanced | max_plies | h8i9j6g8h9 | h8i9j6g8h9i7j7j8h10h7i6h6g5k8k9h11g10i8i10j10f5j11j9k11l11k10l9h5 | 23 | -789 |
+| candidate-h8i9j6g8j8 | user_opening_26_text:balanced | forced_mate | h8i9j6g8j8 | h8i9j6g8j8g9h9g10g7i10h10 | 6 | +M51 |
+| candidate-h8i9i8j8j9 | user_opening_26_text:balanced | forced_loss | h8i9i8j8j9 | h8i9i8j8j9h7k7k6i10j6i6h11j11k12g10h10f11h9g12f12 | 15 | -M62 |
+| candidate-h8i9i8g8h9 | user_opening_26_text:balanced | max_plies | h8i9i8g8h9 | h8i9i8g8h9h7f9g10g11f10e10d9e11e12d11f11d13c12f12e13e7e8j6g6f7k5g7f8 | 23 | -356 |
+| candidate-h8i9i8g8j7 | user_opening_26_text:balanced | max_plies | h8i9i8g8j7 | h8i9i8g8j7h9g9i7i10k8k9j10j12i11k12k11l12m12l11j13k6l5h7j9h6h5e7j8 | 23 | -558 |
+| candidate-h8i9i8h9g7 | user_opening_26_text:balanced | max_plies | h8i9i8h9g7 | h8i9i8h9g7j8j9h7h10f8f9g10e11g12g11f11e12e13d9e9d11c12c10b9g5h13f13g14 | 23 | -571 |
+| candidate-h8i9i7g9h7 | user_opening_26_text:balanced | max_plies | h8i9i7g9h7 | h8i9i7g9h7f8h10h9f9g8j9g6g7j7e6e7k10i8g10i10j11i12i11k11h12j10f11h11 | 23 | -587 |
+| candidate-h8i9i7g9h9 | user_opening_26_text:balanced | forced_loss | h8i9i7g9h9 | h8i9i7g9h9h7j8g8i6i8 | 5 | -M48 |
+| candidate-h8i9i6i10h6 | user_opening_26_text:balanced | max_plies | h8i9i6i10h6 | h8i9i6i10h6h9g9g8j11i7j7g6i11f7e6h5e8h10g11h11e7e9j9j10k10l11k8h12 | 23 | -565 |
+| candidate-h8i9h7h9i7 | user_opening_26_text:balanced | forced_loss | h8i9h7h9i7 | h8i9h7h9i7g9j9j7g10g6f9e8i10k8i6g8f7f8h6h4g5f4i5i4j4k3 | 21 | -M64 |
+| candidate-h8i9h7h9j9 | user_opening_26_text:balanced | max_plies | h8i9h7h9j9 | h8i9h7h9j9i8i10k8j7j6i5g7h5g5g6i6l6i4k5j4l7l8k4j5k3k6j3l5 | 23 | -533 |
+| candidate-h8i9h6h9i7 | user_opening_26_text:balanced | forced_mate | h8i9h6h9i7 | h8i9h6h9i7j8k7j7j9j6j5k6i8g6i10g9f9e8k10l11h5 | 16 | +M49 |
+| candidate-h8i9h6h9j6 | user_opening_26_text:balanced | max_plies | h8i9h6h9j6 | h8i9h6h9j6g8g9i7i10k7j7i6i5j4h10h7j5j9k10j10e10f10j11f8l9m8f11h13 | 23 | -362 |
+| candidate-h8i9h6h9j8 | user_opening_26_text:balanced | max_plies | h8i9h6h9j8 | h8i9h6h9j8j9g9i7i10j7i8g8k7l8k9f7g7f8e6h5f9f6e8d7i6g5f5e7 | 23 | -237 |
+| candidate-h8i9h6h9j9 | user_opening_26_text:balanced | forced_mate | h8i9h6h9j9 | h8i9h6h9j9j8h10g10i6g6g9j7i8 | 8 | +M41 |
+| candidate-h8i9g7h9g9 | user_opening_26_text:balanced | forced_loss | h8i9g7h9g9 | h8i9g7h9g9i7f8i8i10h10g10g6g11g8h6i5 | 11 | -M44 |
+| candidate-h8i9g7h9i8 | user_opening_26_text:balanced | max_plies | h8i9g7h9i8 | h8i9g7h9i8j8j9h7h10f8f9g10e11g12g11e12f12f11d13d10d9f10e10c9g5g4e6e5 | 23 | -460 |
+| candidate-h8i9g7g8i7 | user_opening_26_text:balanced | forced_loss | h8i9g7g8i7 | h8i9g7g8i7g9f9f7h6f8j8k9h9h10i11h5 | 11 | -M66 |
+| candidate-h8i9g6h9i8 | user_opening_26_text:balanced | max_plies | h8i9g6h9i8 | h8i9g6h9i8g8g9f7e6j8k7i7h6f6h7j9j11j6j7f5f8e7g5k8l9m8j4h5 | 23 | -365 |

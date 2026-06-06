@@ -1,0 +1,1 @@
+{"job_id":"final-unknown-h8h9h6i10i8","source":"final_verify:unknown_promising_confirm:+M25","initial_prefix":"h8h9h6i10i8","final_sequence":"h8h9h6i10i8g8","stop_reason":"forced_mate","steps":[{"ply":6,"color":"white","move":"g8","eval":"+M23","depth":"41-19","pv":["g8","j11","f9","g7","e9","i9","f6","f8","e7","i5","j4","i7","i6","k11","j10","h7","d9","g9"]}]}

@@ -207,6 +207,37 @@ def tactical_recommendation(
                         urgent_moves=[engine_move],
                         engine_move=engine_move,
                     )
+                fallback_move = _choose_risk_reduction_move(
+                    board,
+                    own_color,
+                    excluded_moves={engine_move},
+                )
+                return TacticalRecommendation(
+                    move=fallback_move or engine_move,
+                    status="threat_guard",
+                    urgent_moves=[engine_move],
+                    engine_move=engine_move,
+                )
+            if _move_creates_blockable_win_but_loses_initiative(board, engine_move, own_color):
+                fallback_move = _choose_risk_reduction_move(
+                    board,
+                    own_color,
+                    excluded_moves={engine_move},
+                    reject_forcing_threat=True,
+                    deadline=deadline,
+                )
+                if fallback_move is None:
+                    fallback_move = _choose_risk_reduction_move(
+                        board,
+                        own_color,
+                        excluded_moves={engine_move},
+                    )
+                return TacticalRecommendation(
+                    move=fallback_move or engine_move,
+                    status="threat_guard",
+                    urgent_moves=[engine_move],
+                    engine_move=engine_move,
+                )
         except ThreatSearchTimeout:
             pass
 
@@ -216,7 +247,13 @@ def tactical_recommendation(
                 opponent_threats = _find_opponent_multi_threat_moves(board, own_color, deadline=deadline)
                 if opponent_threats:
                     # 对方有多个威胁落点，尝试找到能同时防守的点
-                    blocking_move = _find_multi_threat_block(board, opponent_threats, own_color, deadline=deadline)
+                    blocking_move = _find_multi_threat_block(
+                        board,
+                        opponent_threats,
+                        own_color,
+                        deadline=deadline,
+                        preferred_move=engine_move,
+                    )
                     if blocking_move is not None:
                         return TacticalRecommendation(
                             move=blocking_move,
@@ -358,6 +395,46 @@ def _threat_moves(
     return moves
 
 
+def _move_creates_blockable_win_but_loses_initiative(
+    board: np.ndarray,
+    move: tuple[int, int],
+    own_color: int,
+) -> bool:
+    if not _is_empty_point(board, move):
+        return False
+
+    simulated = board.copy()
+    simulated[move] = own_color
+    own_wins = winning_moves(simulated, own_color)
+    if len(own_wins) != 1:
+        return False
+
+    opponent = opponent_color(own_color)
+    blocked = simulated.copy()
+    blocked[own_wins[0]] = opponent
+    if winning_moves(blocked, opponent):
+        return True
+
+    return len(_forcing_threat_pairs(blocked, opponent)) >= 2
+
+
+def _forcing_threat_pairs(board: np.ndarray, color: int) -> set[frozenset[tuple[int, int]]]:
+    return _forcing_threat_pairs_from_threats(_threat_moves(board, color))
+
+
+def _forcing_threat_pairs_from_threats(
+    threats: list[tuple[tuple[int, int], list[tuple[int, int]]]],
+) -> set[frozenset[tuple[int, int]]]:
+    pairs: set[frozenset[tuple[int, int]]] = set()
+    for move, wins in threats:
+        if len(wins) != 1:
+            continue
+        pair = frozenset((move, wins[0]))
+        if len(pair) == 2:
+            pairs.add(pair)
+    return pairs
+
+
 def _candidate_moves(board: np.ndarray, radius: int = 2) -> list[tuple[int, int]]:
     occupied = np.argwhere(board != EMPTY)
     if occupied.size == 0:
@@ -402,9 +479,15 @@ def _find_multi_threat_block(
     opponent_threats: list[tuple[int, int]],
     own_color: int,
     deadline: float | None = None,
+    preferred_move: tuple[int, int] | None = None,
 ) -> tuple[int, int] | None:
     """找一个能阻止所有对方威胁点的防守点。"""
-    for candidate in _candidate_moves(board, radius=2):
+    candidates = _candidate_moves(board, radius=2)
+    if preferred_move is not None and preferred_move in candidates:
+        candidates.remove(preferred_move)
+        candidates.insert(0, preferred_move)
+
+    for candidate in candidates:
         _raise_if_deadline_expired(deadline)
         simulated = board.copy()
         simulated[candidate] = own_color
@@ -419,8 +502,64 @@ def _find_multi_threat_block(
                 still_dangerous = True
                 break
         if not still_dangerous:
+            if _move_allows_forcing_threat(board, candidate, own_color, deadline=deadline):
+                continue
             return candidate
     return None
+
+
+def _choose_risk_reduction_move(
+    board: np.ndarray,
+    own_color: int,
+    excluded_moves: set[tuple[int, int]] | None = None,
+    reject_forcing_threat: bool = False,
+    deadline: float | None = None,
+) -> tuple[int, int] | None:
+    excluded_moves = excluded_moves or set()
+    opponent = opponent_color(own_color)
+    opponent_threats = _threat_moves(board, opponent)
+    focused_candidates: set[tuple[int, int]] = set()
+    for move, wins in opponent_threats:
+        focused_candidates.add(move)
+        focused_candidates.update(wins)
+
+    if focused_candidates:
+        candidates = sorted(
+            move
+            for move in focused_candidates
+            if move not in excluded_moves and _is_empty_point(board, move)
+        )
+    else:
+        candidates = [move for move in _candidate_moves(board) if move not in excluded_moves]
+    if not candidates:
+        return None
+
+    if reject_forcing_threat:
+        safe_candidates: list[tuple[int, int]] = []
+        for move in candidates:
+            _raise_if_deadline_expired(deadline)
+            if not _move_allows_forcing_threat(board, move, own_color, deadline=deadline):
+                safe_candidates.append(move)
+        candidates = safe_candidates
+        if not candidates:
+            return None
+
+    center = (board.shape[0] // 2, board.shape[1] // 2)
+
+    def score(move: tuple[int, int]) -> tuple[int, int, int, int, int]:
+        simulated = board.copy()
+        simulated[move] = own_color
+        threats_after = _threat_moves(simulated, opponent)
+        row, col = move
+        return (
+            len(winning_moves(simulated, opponent)),
+            len(_forcing_threat_pairs_from_threats(threats_after)),
+            len(threats_after),
+            (row - center[0]) ** 2 + (col - center[1]) ** 2,
+            row * board.shape[1] + col,
+        )
+
+    return min(candidates, key=score)
 
 
 def _deadline_expired(deadline: float | None) -> bool:

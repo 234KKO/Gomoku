@@ -22,6 +22,7 @@ ENGINE_PRIORITY = (
 
 TOTAL_THINK_BUDGET_MS = 20000
 ENGINE_THINK_TIMEOUT_MS = 17000
+POISON_CHECK_TIMEOUT_MS = 3000
 MATCH_BUDGET_MS = 900000
 
 CANDIDATE_RANGES = {
@@ -30,6 +31,16 @@ CANDIDATE_RANGES = {
     "三圈半（推荐）": "square3_line4",
     "四圈": "square4",
     "全盘": "full_board",
+}
+
+
+CANDIDATE_RANGE_CAUTION_FACTORS = {
+    "square2": 0,
+    "square2_line3": 1,
+    "square3": 2,
+    "square3_line4": 3,
+    "square4": 4,
+    "full_board": 5,
 }
 
 
@@ -259,6 +270,7 @@ def _build_board_payload(
             f"INFO thread_num {max(1, settings.thread_num)}",
             f"INFO max_memory {max(1, settings.hash_mb) * 1024 * 1024}",
             f"INFO hash_size {max(1, settings.hash_mb) * 1024}",
+            f"INFO caution_factor {CANDIDATE_RANGE_CAUTION_FACTORS.get(settings.candidate_range, 3)}",
             "INFO strength 100",
             "INFO pondering 0",
             "BOARD",
@@ -435,7 +447,13 @@ class PersistentGomocupEngine:
         deadline = time.monotonic() + 8
         startup_lines: list[str] = []
         while time.monotonic() < deadline:
-            line = self._lines.get(timeout=0.2)
+            try:
+                line = self._lines.get(timeout=0.2)
+            except queue.Empty:
+                process = self.process
+                if process is not None and process.poll() is not None:
+                    raise RuntimeError("engine process exited during startup")
+                continue
             startup_lines.append(line)
             if line == "OK":
                 return

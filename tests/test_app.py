@@ -1,9 +1,20 @@
+from unittest.mock import patch
+
+import app as app_module
 import numpy as np
 
 from app import WuziqiDetectorApp, format_analysis_summary, format_move_sequence, screen_point_for_board_move
 from wuziqi_detector.detector import BoardDetectionResult
 from wuziqi_detector.engine import EngineAnalysis, EngineLine, EngineSettings
-from wuziqi_detector.game_logic import BLACK, WHITE
+from wuziqi_detector.game_logic import BLACK, EMPTY, WHITE, TacticalRecommendation
+from wuziqi_detector.opening_book import BookEntry, OpeningBook, code_to_move, sequence_to_moves
+
+
+def _history_from_sequence(sequence):
+    return [
+        (row, col, BLACK if index % 2 == 0 else WHITE)
+        for index, (row, col) in enumerate(sequence_to_moves(sequence))
+    ]
 
 
 def test_format_move_sequence_uses_human_readable_board_coordinates():
@@ -68,6 +79,10 @@ def test_auto_play_clicks_once_for_finished_recommendation():
         def get(self):
             return True
 
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
     class FakeStatus:
         def __init__(self):
             self.messages = []
@@ -82,16 +97,19 @@ def test_auto_play_clicks_once_for_finished_recommendation():
     intersections[7, 7] = [20, 30]
     app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
     app.auto_play_enabled_var = FakeVar()
+    app.own_color_var = FakeColorVar()
     app.auto_played_request_id = None
     app.auto_play_pending_move = None
     app.continuous_after_id = object()
     app.last_capture_scaled_rect = (100, 200, 500, 600)
+    stones = np.zeros((15, 15), dtype=np.uint8)
+    stones[7, 8] = BLACK
     app.last_detection_result = BoardDetectionResult(
         found=True,
         horizontal_lines=[],
         vertical_lines=[],
         intersections=intersections,
-        stones=np.zeros((15, 15), dtype=np.uint8),
+        stones=stones,
     )
     app.status_var = FakeStatus()
     app._schedule_fast_redetect = lambda: None
@@ -104,6 +122,38 @@ def test_auto_play_clicks_once_for_finished_recommendation():
 
     assert clicks == [(120, 230)]
     assert app.auto_played_request_id == 12
+
+
+def test_auto_play_skips_when_it_is_not_own_turn():
+    class FakeVar:
+        def get(self):
+            return True
+
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.auto_play_enabled_var = FakeVar()
+    app.own_color_var = FakeColorVar()
+    app.auto_played_request_id = None
+    app.auto_play_pending_move = None
+    app.continuous_after_id = object()
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    app.last_detection_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=np.zeros((15, 15), dtype=np.uint8),
+    )
+    clicks = []
+    app._click_screen_point = lambda point: clicks.append(point)
+
+    app._maybe_auto_play_recommendation({"request_id": 12, "move": (7, 7)})
+
+    assert clicks == []
+    assert app.auto_play_pending_move is None
 
 
 def test_auto_play_waits_for_own_move_confirmation_before_clicking_again():
@@ -132,10 +182,48 @@ def test_auto_play_waits_for_own_move_confirmation_before_clicking_again():
     assert clicks == []
 
 
+def test_update_recommendation_releases_pending_move_when_opponent_occupies_it():
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = (7, 7)
+    app.previous_board = np.zeros((15, 15), dtype=np.uint8)
+    app.recommended_move = (7, 7)
+    app.move_history = []
+    app.recommendation_in_progress = False
+    app.candidate_moves = []
+    app.engine_analysis = None
+    started = []
+    app._start_recommendation = lambda board, own_color, note, move_history: started.append((board.copy(), own_color, note, list(move_history)))
+
+    stones = np.zeros((15, 15), dtype=np.uint8)
+    stones[7, 7] = BLACK
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=stones,
+    )
+
+    app._update_recommendation(result)
+
+    assert app.auto_play_pending_move is None
+    assert started
+    assert started[-1][1] == WHITE
+
+
 def test_auto_play_clicks_existing_recommendation_when_enabled_after_finish():
     class FakeVar:
         def get(self):
             return True
+
+    class FakeColorVar:
+        def get(self):
+            return "white"
 
     class FakeStatus:
         def __init__(self):
@@ -151,16 +239,19 @@ def test_auto_play_clicks_existing_recommendation_when_enabled_after_finish():
     intersections[6, 8] = [80, 40]
     app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
     app.auto_play_enabled_var = FakeVar()
+    app.own_color_var = FakeColorVar()
     app.auto_played_request_id = None
     app.auto_play_pending_move = None
     app.continuous_after_id = object()
     app.last_capture_scaled_rect = (100, 200, 500, 600)
+    stones = np.zeros((15, 15), dtype=np.uint8)
+    stones[7, 7] = BLACK
     app.last_detection_result = BoardDetectionResult(
         found=True,
         horizontal_lines=[],
         vertical_lines=[],
         intersections=intersections,
-        stones=np.zeros((15, 15), dtype=np.uint8),
+        stones=stones,
     )
     app.status_var = FakeStatus()
     app.recommended_move = (6, 8)
@@ -179,10 +270,10 @@ def test_auto_play_clicks_existing_recommendation_when_enabled_after_finish():
 def test_compute_recommendation_passes_move_history_to_engine():
     class FakeEngine:
         def __init__(self):
-            self.move_history = None
+            self.move_histories = []
 
         def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
-            self.move_history = move_history
+            self.move_histories.append(move_history)
             return EngineAnalysis(move=(7, 9), lines=[], candidates=[])
 
     app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
@@ -204,4 +295,612 @@ def test_compute_recommendation_passes_move_history_to_engine():
         history,
     )
 
-    assert engine.move_history == history
+    assert engine.move_histories[0] == history
+
+
+def test_compute_recommendation_keeps_time_margin_for_poison_checks():
+    class FakeEngine:
+        def __init__(self):
+            self.timeouts = []
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.timeouts.append(timeout_ms)
+            return EngineAnalysis(move=(7, 9), lines=[], candidates=[])
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    board = np.zeros((15, 15), dtype=np.uint8)
+    history = [(7, 7, BLACK), (6, 6, WHITE), (8, 6, BLACK)]
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(thread_num=8, hash_mb=128),
+        history,
+    )
+
+    assert engine.timeouts[0] <= 6000
+
+
+def test_compute_recommendation_uses_opening_reply_for_known_counter_branch():
+    class FailingEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            raise AssertionError("opening book should answer before engine analysis")
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app._get_persistent_engine = lambda _path: FailingEngine()
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = _history_from_sequence("h8h9h6i10i8")
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, status, _urgent, engine_move, candidates, analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(thread_num=8, hash_mb=128),
+        history,
+    )
+
+    assert move == code_to_move("g8")
+    assert engine_move == code_to_move("g8")
+    assert status == "opening_book"
+    assert candidates == []
+    assert analysis is None
+
+
+def test_compute_recommendation_uses_verified_counter_book_replies():
+    class FailingEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            raise AssertionError("opening book should answer before engine analysis")
+
+    cases = [
+        ("h8i9h6i10h7", "h9"),
+        ("h8i9g7i10f7", "h11"),
+        ("h8i9g7g9f6", "i10"),
+        ("h8i9i7g9j6", "g10"),
+        ("h8h9h6i10i8", "g8"),
+    ]
+
+    for prefix, reply in cases:
+        app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+        app._get_persistent_engine = lambda _path: FailingEngine()
+        app._recommendation_source_text = lambda status, engine_source: engine_source or status
+        app.match_time_used_ms = 0
+
+        history = _history_from_sequence(prefix)
+        expected = code_to_move(reply)
+        board = np.zeros((15, 15), dtype=np.uint8)
+        for row, col, stone in history:
+            board[row, col] = stone
+
+        move, _source, status, _urgent, engine_move, candidates, analysis = app._compute_recommendation(
+            board,
+            WHITE,
+            "engine.exe",
+            EngineSettings(thread_num=8, hash_mb=128),
+            history,
+        )
+
+        assert move == expected
+        assert engine_move == expected
+        assert status == "opening_book"
+        assert candidates == []
+        assert analysis is None
+
+
+def test_compute_recommendation_skips_poisoned_opening_book_reply():
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app._get_persistent_engine = lambda _path: None
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+    history = _history_from_sequence("h8")
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, status, _urgent, engine_move, candidates, analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(thread_num=8, hash_mb=128),
+        history,
+    )
+
+    assert move != code_to_move("g9")
+    assert engine_move is None
+    assert status == "fallback"
+    assert candidates == []
+    assert analysis is None
+
+
+def test_compute_recommendation_uses_injected_file_backed_opening_book(monkeypatch):
+    class FailingEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            raise AssertionError("opening book should answer before engine analysis")
+
+    book = OpeningBook(
+        entries=[
+            BookEntry(
+                sequence="h8i8",
+                next="j8",
+                color=WHITE,
+                weight=100,
+                source="test",
+                verified=True,
+            )
+        ]
+    )
+    monkeypatch.setattr("app._default_opening_book", lambda: book)
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app._get_persistent_engine = lambda _path: FailingEngine()
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+    history = [(7, 7, BLACK), (7, 8, WHITE)]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, status, _urgent, engine_move, candidates, analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(thread_num=8, hash_mb=128),
+        history,
+    )
+
+    assert move == (7, 9)
+    assert engine_move == (7, 9)
+    assert status == "opening_book"
+    assert candidates == []
+    assert analysis is None
+
+
+def test_default_opening_book_loads_counter_book_with_higher_priority(tmp_path, monkeypatch):
+    main_path = tmp_path / "main_book.jsonl"
+    counter_path = tmp_path / "counter_book.jsonl"
+    anti_path = tmp_path / "anti_book.jsonl"
+    main_path.write_text(
+        '{"sequence":"h8","next":"g9","color":"white","weight":100,"source":"main","verified":true}\n',
+        encoding="utf-8",
+    )
+    counter_path.write_text(
+        '{"prefix":"h8","reply":"i9","color":"white","source":"loss_review","verified":true,"black_eval":"42"}\n',
+        encoding="utf-8",
+    )
+    anti_path.write_text("", encoding="utf-8")
+    monkeypatch.setattr(app_module, "MAIN_BOOK_PATH", main_path)
+    monkeypatch.setattr(app_module, "COUNTER_BOOK_PATH", counter_path, raising=False)
+    monkeypatch.setattr(app_module, "ANTI_BOOK_PATH", anti_path)
+    monkeypatch.setattr(app_module, "_OPENING_BOOK_CACHE", None)
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+
+    assert app_module._default_opening_book().find_move(board, WHITE, [(7, 7, BLACK)]) == (6, 8)
+
+
+def test_compute_recommendation_rejects_engine_move_when_opponent_sees_forced_mate():
+    class FakeEngine:
+        def __init__(self):
+            self.calls = []
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.calls.append(
+                {
+                    "board": board.copy(),
+                    "own_color": own_color,
+                    "timeout_ms": timeout_ms,
+                    "move_history": list(move_history or []),
+                    "time_left_ms": time_left_ms,
+                }
+            )
+            if own_color == WHITE:
+                return EngineAnalysis(
+                    move=(9, 3),
+                    lines=[],
+                    candidates=[(9, 3), (9, 5), (10, 4)],
+                )
+            if board[9, 3] == WHITE:
+                return EngineAnalysis(
+                    move=(6, 8),
+                    lines=[EngineLine(depth="20-1", eval_text="+M35", pv=[(6, 8)])],
+                    candidates=[(6, 8)],
+                )
+            return EngineAnalysis(
+                move=(10, 5),
+                lines=[EngineLine(depth="20-1", eval_text="636", pv=[(10, 5)])],
+                candidates=[(10, 5)],
+            )
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [
+        (7, 7, BLACK),
+        (6, 6, WHITE),
+        (6, 5, BLACK),
+        (7, 6, WHITE),
+        (8, 6, BLACK),
+        (8, 5, WHITE),
+        (9, 2, BLACK),
+    ]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, _status, _urgent, engine_move, candidates, _analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(),
+        history,
+    )
+
+    assert move == (9, 5)
+    assert engine_move == (9, 5)
+    assert candidates == [(9, 3), (9, 5), (10, 4)]
+    assert engine.calls[1]["own_color"] == BLACK
+    assert engine.calls[1]["board"][9, 3] == WHITE
+
+
+def test_compute_recommendation_expands_poison_check_when_all_engine_candidates_lose():
+    class FakeEngine:
+        def __init__(self):
+            self.calls = []
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.calls.append(
+                {
+                    "board": board.copy(),
+                    "own_color": own_color,
+                    "move_history": list(move_history or []),
+                }
+            )
+            if own_color == WHITE:
+                return EngineAnalysis(move=(8, 8), lines=[], candidates=[(8, 8)])
+            if board[8, 8] == WHITE:
+                return EngineAnalysis(
+                    move=(9, 9),
+                    lines=[EngineLine(depth="18-1", eval_text="+M13", pv=[(9, 9)])],
+                    candidates=[(9, 9)],
+                )
+            return EngineAnalysis(
+                move=(7, 8),
+                lines=[EngineLine(depth="18-1", eval_text="42", pv=[(7, 8)])],
+                candidates=[(7, 8)],
+            )
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [
+        (7, 7, BLACK),
+        (6, 6, WHITE),
+        (8, 6, BLACK),
+    ]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, _status, _urgent, engine_move, candidates, _analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(),
+        history,
+    )
+
+    assert candidates == [(8, 8)]
+    assert engine_move != (8, 8)
+    assert move != (8, 8)
+    assert len(engine.calls) > 2
+
+
+def test_compute_recommendation_uses_longest_survival_move_when_every_candidate_loses():
+    class FakeEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            if own_color == WHITE:
+                return EngineAnalysis(move=(8, 8), lines=[], candidates=[(8, 8), (7, 8)])
+            if board[7, 8] == WHITE:
+                return EngineAnalysis(
+                    move=(9, 9),
+                    lines=[EngineLine(depth="18-1", eval_text="+M21", pv=[(9, 9)])],
+                    candidates=[(9, 9)],
+                )
+            return EngineAnalysis(
+                move=(9, 9),
+                lines=[EngineLine(depth="18-1", eval_text="+M9", pv=[(9, 9)])],
+                candidates=[(9, 9)],
+            )
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [
+        (7, 7, BLACK),
+        (6, 6, WHITE),
+        (8, 6, BLACK),
+    ]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, _status, _urgent, engine_move, _candidates, _analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(),
+        history,
+    )
+
+    assert engine_move == (7, 8)
+    assert move == (7, 8)
+
+
+def test_compute_recommendation_rejects_two_ply_trap_when_reply_forces_loss():
+    class FakeEngine:
+        def __init__(self):
+            self.calls = []
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.calls.append(
+                {
+                    "board": board.copy(),
+                    "own_color": own_color,
+                    "move_history": list(move_history or []),
+                }
+            )
+            if own_color == WHITE and board[4, 7] == EMPTY:
+                return EngineAnalysis(move=(5, 10), lines=[], candidates=[(5, 10), (8, 9)])
+            if own_color == BLACK and board[5, 10] == WHITE:
+                return EngineAnalysis(
+                    move=(4, 7),
+                    lines=[EngineLine(depth="16-1", eval_text="820", pv=[(4, 7)])],
+                    candidates=[(4, 7)],
+                )
+            if own_color == WHITE and board[5, 10] == WHITE and board[4, 7] == BLACK:
+                return EngineAnalysis(
+                    move=(6, 7),
+                    lines=[EngineLine(depth="16-1", eval_text="-M17", pv=[(6, 7)])],
+                    candidates=[(6, 7)],
+                )
+            if own_color == BLACK and board[8, 9] == WHITE:
+                return EngineAnalysis(
+                    move=(4, 7),
+                    lines=[EngineLine(depth="16-1", eval_text="120", pv=[(4, 7)])],
+                    candidates=[(4, 7)],
+                )
+            return EngineAnalysis(
+                move=(6, 7),
+                lines=[EngineLine(depth="16-1", eval_text="42", pv=[(6, 7)])],
+                candidates=[(6, 7)],
+            )
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [
+        (7, 7, BLACK),
+        (6, 6, WHITE),
+        (6, 5, BLACK),
+        (7, 6, WHITE),
+        (8, 6, BLACK),
+        (7, 5, WHITE),
+        (5, 7, BLACK),
+        (6, 8, WHITE),
+        (6, 9, BLACK),
+    ]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, _status, _urgent, engine_move, _candidates, _analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(),
+        history,
+    )
+
+    assert engine_move == (8, 9)
+    assert move == (8, 9)
+    assert any(
+        call["own_color"] == WHITE
+        and call["board"][5, 10] == WHITE
+        and call["board"][4, 7] == BLACK
+        for call in engine.calls
+    )
+
+
+def test_compute_recommendation_prefers_stronger_two_ply_eval_among_safe_candidates():
+    class FakeEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            if own_color == WHITE and board[4, 7] == EMPTY:
+                return EngineAnalysis(move=(5, 10), lines=[], candidates=[(5, 10), (8, 9)])
+            if own_color == BLACK and board[5, 10] == WHITE:
+                return EngineAnalysis(
+                    move=(4, 7),
+                    lines=[EngineLine(depth="16-1", eval_text="820", pv=[(4, 7)])],
+                    candidates=[(4, 7)],
+                )
+            if own_color == WHITE and board[5, 10] == WHITE and board[4, 7] == BLACK:
+                return EngineAnalysis(
+                    move=(6, 7),
+                    lines=[EngineLine(depth="16-1", eval_text="-1300", pv=[(6, 7)])],
+                    candidates=[(6, 7)],
+                )
+            if own_color == BLACK and board[8, 9] == WHITE:
+                return EngineAnalysis(
+                    move=(4, 7),
+                    lines=[EngineLine(depth="16-1", eval_text="120", pv=[(4, 7)])],
+                    candidates=[(4, 7)],
+                )
+            return EngineAnalysis(
+                move=(6, 7),
+                lines=[EngineLine(depth="16-1", eval_text="-200", pv=[(6, 7)])],
+                candidates=[(6, 7)],
+            )
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [
+        (7, 7, BLACK),
+        (6, 6, WHITE),
+        (6, 5, BLACK),
+        (7, 6, WHITE),
+        (8, 6, BLACK),
+        (7, 5, WHITE),
+        (5, 7, BLACK),
+        (6, 8, WHITE),
+        (6, 9, BLACK),
+    ]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, _status, _urgent, engine_move, _candidates, _analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(),
+        history,
+    )
+
+    assert engine_move == (8, 9)
+    assert move == (8, 9)
+
+
+def test_compute_recommendation_uses_long_self_check_to_expose_hidden_loss():
+    class FakeEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            if own_color == WHITE and board[5, 8] == EMPTY:
+                return EngineAnalysis(move=(6, 7), lines=[], candidates=[(6, 7), (5, 8)])
+            if own_color == BLACK and board[6, 7] == WHITE:
+                return EngineAnalysis(
+                    move=(5, 8),
+                    lines=[EngineLine(depth="16-1", eval_text="642", pv=[(5, 8)])],
+                    candidates=[(5, 8)],
+                )
+            if own_color == WHITE and board[6, 7] == WHITE and board[5, 8] == BLACK:
+                eval_text = "-M36" if timeout_ms >= 7000 else "-574"
+                return EngineAnalysis(
+                    move=(5, 9),
+                    lines=[EngineLine(depth="16-1", eval_text=eval_text, pv=[(5, 9)])],
+                    candidates=[(5, 9)],
+                )
+            if own_color == BLACK and board[5, 8] == WHITE:
+                return EngineAnalysis(
+                    move=(4, 9),
+                    lines=[EngineLine(depth="16-1", eval_text="645", pv=[(4, 9)])],
+                    candidates=[(4, 9)],
+                )
+            return EngineAnalysis(
+                move=(6, 7),
+                lines=[EngineLine(depth="16-1", eval_text="-580", pv=[(6, 7)])],
+                candidates=[(6, 7)],
+            )
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [
+        (7, 7, BLACK),
+        (6, 6, WHITE),
+        (6, 5, BLACK),
+        (7, 6, WHITE),
+        (8, 6, BLACK),
+        (7, 5, WHITE),
+        (5, 7, BLACK),
+        (6, 8, WHITE),
+        (6, 9, BLACK),
+    ]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, _status, _urgent, engine_move, _candidates, _analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(),
+        history,
+    )
+
+    assert engine_move == (5, 8)
+    assert move == (5, 8)
+
+
+def test_compute_recommendation_rechecks_final_tactical_replacement_for_poison():
+    class FakeEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            if own_color == WHITE:
+                return EngineAnalysis(move=(9, 5), lines=[], candidates=[(9, 5)])
+            if board[9, 3] == WHITE:
+                return EngineAnalysis(
+                    move=(8, 2),
+                    lines=[EngineLine(depth="18-1", eval_text="+M9", pv=[(8, 2)])],
+                    candidates=[(8, 2)],
+                )
+            return EngineAnalysis(
+                move=(7, 8),
+                lines=[EngineLine(depth="18-1", eval_text="42", pv=[(7, 8)])],
+                candidates=[(7, 8)],
+            )
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [(7, 7, BLACK), (6, 6, WHITE), (8, 6, BLACK)]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    with patch(
+        "app.tactical_recommendation",
+        side_effect=[
+            TacticalRecommendation(move=None, status="fallback", urgent_moves=[], engine_move=None),
+            TacticalRecommendation(move=(9, 3), status="threat_guard", urgent_moves=[(4, 2)], engine_move=(9, 5)),
+        ],
+    ):
+        move, _source, _status, _urgent, engine_move, _candidates, _analysis = app._compute_recommendation(
+            board,
+            WHITE,
+            "engine.exe",
+            EngineSettings(),
+            history,
+        )
+
+    assert engine_move == (9, 5)
+    assert move == (9, 5)

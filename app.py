@@ -17,6 +17,7 @@ from wuziqi_detector.engine import (
     CANDIDATE_RANGES,
     ENGINE_THINK_TIMEOUT_MS,
     MATCH_BUDGET_MS,
+    POISON_CHECK_TIMEOUT_MS,
     TOTAL_THINK_BUDGET_MS,
     EngineAnalysis,
     EngineSettings,
@@ -29,10 +30,17 @@ from wuziqi_detector.game_logic import (
     WHITE,
     classify_board_change,
     format_move,
+    opponent_color,
     tactical_recommendation,
     update_move_history,
 )
 from wuziqi_detector.logging_utils import configure_logging
+from wuziqi_detector.opening_book import (
+    OpeningBook,
+    load_anti_book_entries,
+    load_book_entries,
+    load_counter_book_entries,
+)
 from wuziqi_detector.screen_capture import crop_scaled_region, normalize_rect, pil_image_to_bgr, scale_rect
 
 
@@ -40,6 +48,29 @@ logger = logging.getLogger(__name__)
 
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
+MAX_POISON_CHECK_CANDIDATES = 3
+MAX_EXPANDED_POISON_CHECK_CANDIDATES = 28
+MIN_POISON_CHECK_TIMEOUT_MS = 1000
+SELF_CHECK_TIMEOUT_MS = 7000
+POISON_CHECK_RESERVE_MS = SELF_CHECK_TIMEOUT_MS + POISON_CHECK_TIMEOUT_MS * 2 + 1000
+BOOK_DIR = Path(__file__).resolve().parent / "data" / "books"
+MAIN_BOOK_PATH = BOOK_DIR / "main_book.jsonl"
+COUNTER_BOOK_PATH = BOOK_DIR / "counter_book.jsonl"
+ANTI_BOOK_PATH = BOOK_DIR / "anti_book.jsonl"
+_OPENING_BOOK_CACHE: OpeningBook | None = None
+
+
+def _default_opening_book() -> OpeningBook:
+    global _OPENING_BOOK_CACHE
+    if _OPENING_BOOK_CACHE is None:
+        _OPENING_BOOK_CACHE = OpeningBook(
+            entries=[
+                *load_book_entries(MAIN_BOOK_PATH),
+                *load_counter_book_entries(COUNTER_BOOK_PATH),
+            ],
+            anti_entries=load_anti_book_entries(ANTI_BOOK_PATH),
+        )
+    return _OPENING_BOOK_CACHE
 
 
 def format_move_sequence(moves, limit=5, separator=" -> "):
@@ -78,6 +109,167 @@ def screen_point_for_board_move(result, move, capture_scaled_rect):
     left, top, _right, _bottom = capture_scaled_rect
     x, y = result.intersections[row, col]
     return int(round(left + float(x))), int(round(top + float(y)))
+
+
+def _ordered_poison_check_candidates(board, engine_move, candidates):
+    ordered: list[tuple[int, int]] = []
+    for move in [engine_move, *(candidates or [])]:
+        if move is None or move in ordered:
+            continue
+        row, col = move
+        if 0 <= row < board.shape[0] and 0 <= col < board.shape[1] and board[row, col] == 0:
+            ordered.append(move)
+        if len(ordered) >= MAX_POISON_CHECK_CANDIDATES:
+            break
+    return ordered
+
+
+def _expanded_poison_check_candidates(board, excluded_moves):
+    occupied = np.argwhere(board != 0)
+    if occupied.size == 0:
+        return []
+
+    candidates: set[tuple[int, int]] = set()
+    for row, col in occupied:
+        row = int(row)
+        col = int(col)
+        for delta_row in range(-2, 3):
+            for delta_col in range(-2, 3):
+                next_row = row + delta_row
+                next_col = col + delta_col
+                if 0 <= next_row < board.shape[0] and 0 <= next_col < board.shape[1]:
+                    move = (next_row, next_col)
+                    if board[move] == 0 and move not in excluded_moves:
+                        candidates.add(move)
+
+    center = (board.shape[0] // 2, board.shape[1] // 2)
+
+    def score(move):
+        row, col = move
+        return (
+            (row - center[0]) ** 2 + (col - center[1]) ** 2,
+            row * board.shape[1] + col,
+        )
+
+    return sorted(candidates, key=score)[:MAX_EXPANDED_POISON_CHECK_CANDIDATES]
+
+
+def _append_move_history(move_history, move, color):
+    if move_history is None:
+        return None
+    return [*move_history, (move[0], move[1], color)]
+
+
+def _analysis_shows_forced_mate(analysis: EngineAnalysis | None) -> bool:
+    if analysis is None:
+        return False
+    return any(line.eval_text.strip().upper().startswith("+M") for line in analysis.lines)
+
+
+def _analysis_shows_forced_loss(analysis: EngineAnalysis | None) -> bool:
+    if analysis is None:
+        return False
+    return any(line.eval_text.strip().upper().startswith("-M") for line in analysis.lines)
+
+
+def _forced_mate_distance(analysis: EngineAnalysis | None) -> int | None:
+    if analysis is None:
+        return None
+    for line in analysis.lines:
+        eval_text = line.eval_text.strip().upper()
+        if not eval_text.startswith("+M"):
+            continue
+        distance_text = eval_text[2:]
+        return int(distance_text) if distance_text.isdigit() else 0
+    return None
+
+
+def _forced_loss_distance(analysis: EngineAnalysis | None) -> int | None:
+    if analysis is None:
+        return None
+    for line in analysis.lines:
+        eval_text = line.eval_text.strip().upper()
+        if not eval_text.startswith("-M"):
+            continue
+        distance_text = eval_text[2:]
+        return int(distance_text) if distance_text.isdigit() else 0
+    return None
+
+
+def _longest_survival_candidate(survival_candidates):
+    if not survival_candidates:
+        return None
+    return max(survival_candidates, key=lambda item: item[1])
+
+
+def _longest_survival_move(survival_candidates):
+    selected = _longest_survival_candidate(survival_candidates)
+    return selected[0] if selected is not None else None
+
+
+def _latest_eval_text(analysis: EngineAnalysis | None) -> str | None:
+    if analysis is None or not analysis.lines:
+        return None
+    return analysis.lines[0].eval_text
+
+
+def _analysis_eval_score(analysis: EngineAnalysis | None) -> int | None:
+    eval_text = _latest_eval_text(analysis)
+    if eval_text is None:
+        return None
+
+    text = eval_text.strip().upper()
+    if text.startswith("+M"):
+        distance = _forced_mate_distance(analysis) or 0
+        return 1_000_000 - distance
+    if text.startswith("-M"):
+        distance = _forced_loss_distance(analysis) or 0
+        return -1_000_000 + distance
+
+    try:
+        return int(float(text))
+    except ValueError:
+        return None
+
+
+def _best_safe_candidate(safe_candidates):
+    if not safe_candidates:
+        return None
+    return max(
+        safe_candidates,
+        key=lambda item: (
+            item[1] is not None,
+            item[1] if item[1] is not None else -1_000_000,
+            -item[2],
+        ),
+    )
+
+
+def _analysis_best_move(analysis: EngineAnalysis | None) -> tuple[int, int] | None:
+    if analysis is None:
+        return None
+    if analysis.move is not None:
+        return analysis.move
+    for line in analysis.lines:
+        if line.pv:
+            return line.pv[0]
+    return analysis.candidates[0] if analysis.candidates else None
+
+
+def _is_empty_board_point(board, move: tuple[int, int] | None) -> bool:
+    if move is None:
+        return False
+    row, col = move
+    return 0 <= row < board.shape[0] and 0 <= col < board.shape[1] and board[row, col] == 0
+
+
+def _opening_book_move(board, own_color, move_history) -> tuple[int, int] | None:
+    if not move_history:
+        return None
+    move = _default_opening_book().find_move(board, own_color, move_history)
+    if _is_empty_board_point(board, move):
+        return move
+    return None
 
 
 def click_screen_point(point):
@@ -550,6 +742,15 @@ class WuziqiDetectorApp(tk.Tk):
         if self.auto_play_pending_move is not None and board[self.auto_play_pending_move] == own_color:
             logger.info("auto play move confirmed move=%s", self.auto_play_pending_move)
             self.auto_play_pending_move = None
+        elif (
+            self.auto_play_pending_move is not None
+            and board[self.auto_play_pending_move] == opponent_color(own_color)
+        ):
+            logger.info(
+                "auto play pending move occupied by opponent move=%s",
+                self.auto_play_pending_move,
+            )
+            self.auto_play_pending_move = None
         change = classify_board_change(self.previous_board, board, own_color, self.recommended_move)
         logger.info(
             "board_change kind=%s move=%s added=%s removed=%s own_color=%s",
@@ -672,12 +873,279 @@ class WuziqiDetectorApp(tk.Tk):
             )
         return self._persistent_engine
 
+    def _two_ply_candidate_result(
+        self,
+        simulated,
+        own_color,
+        opponent,
+        engine,
+        settings,
+        candidate,
+        simulated_history,
+        opponent_analysis,
+        deadline,
+        log_prefix,
+        self_check_timeout_ms,
+    ) -> tuple[int | None, int | None]:
+        opponent_reply = _analysis_best_move(opponent_analysis)
+        if not _is_empty_board_point(simulated, opponent_reply):
+            return None, None
+
+        remaining_ms = int((deadline - time.perf_counter()) * 1000)
+        if remaining_ms < MIN_POISON_CHECK_TIMEOUT_MS:
+            logger.info(
+                "%s two_ply skipped candidate=%s opponent_reply=%s remaining_ms=%s",
+                log_prefix,
+                candidate,
+                opponent_reply,
+                remaining_ms,
+            )
+            return None, None
+
+        check_timeout_ms = min(self_check_timeout_ms, remaining_ms)
+        reply_board = simulated.copy()
+        reply_board[opponent_reply] = opponent
+        reply_history = _append_move_history(simulated_history, opponent_reply, opponent)
+        own_analysis = engine.analyze(
+            reply_board,
+            own_color=own_color,
+            settings=settings,
+            timeout_ms=check_timeout_ms,
+            move_history=reply_history,
+            time_left_ms=max(check_timeout_ms + 1000, MATCH_BUDGET_MS - self.match_time_used_ms),
+        )
+        score = _analysis_eval_score(own_analysis)
+        if not _analysis_shows_forced_loss(own_analysis):
+            return None, score
+
+        distance = _forced_loss_distance(own_analysis)
+        logger.info(
+            "%s rejected two_ply candidate=%s opponent_reply=%s own_eval=%s",
+            log_prefix,
+            candidate,
+            opponent_reply,
+            _latest_eval_text(own_analysis),
+        )
+        return distance if distance is not None else 0, score
+
+    def _select_non_poisoned_engine_move(
+        self,
+        board,
+        own_color,
+        engine,
+        settings,
+        engine_move,
+        candidates,
+        move_history,
+        deadline,
+    ):
+        ordered_candidates = _ordered_poison_check_candidates(board, engine_move, candidates)
+        if not ordered_candidates:
+            return engine_move
+
+        opponent = opponent_color(own_color)
+        rejected_candidates: set[tuple[int, int]] = set()
+        survival_candidates: list[tuple[tuple[int, int], int]] = []
+        safe_candidates: list[tuple[tuple[int, int], int | None, int]] = []
+        checked_candidates: set[tuple[int, int]] = set()
+
+        for candidate_index, candidate in enumerate(ordered_candidates):
+            checked_candidates.add(candidate)
+            remaining_ms = int((deadline - time.perf_counter()) * 1000)
+            if remaining_ms < MIN_POISON_CHECK_TIMEOUT_MS:
+                logger.info("poison_check skipped candidate=%s remaining_ms=%s", candidate, remaining_ms)
+                safe_choice = _best_safe_candidate(safe_candidates)
+                if safe_choice is not None:
+                    return safe_choice[0]
+                survival_move = _longest_survival_move(survival_candidates)
+                if survival_move is not None:
+                    return survival_move
+                return None if engine_move in rejected_candidates else engine_move
+
+            check_timeout_ms = min(POISON_CHECK_TIMEOUT_MS, remaining_ms)
+            simulated = board.copy()
+            simulated[candidate] = own_color
+            simulated_history = _append_move_history(move_history, candidate, own_color)
+            opponent_analysis = engine.analyze(
+                simulated,
+                own_color=opponent,
+                settings=settings,
+                timeout_ms=check_timeout_ms,
+                move_history=simulated_history,
+                time_left_ms=max(check_timeout_ms + 1000, MATCH_BUDGET_MS - self.match_time_used_ms),
+            )
+            if _analysis_shows_forced_mate(opponent_analysis):
+                logger.info(
+                    "poison_check rejected candidate=%s opponent_move=%s opponent_eval=%s",
+                    candidate,
+                    opponent_analysis.move,
+                    _latest_eval_text(opponent_analysis),
+                )
+                rejected_candidates.add(candidate)
+                distance = _forced_mate_distance(opponent_analysis)
+                if distance is not None:
+                    survival_candidates.append((candidate, distance))
+                continue
+
+            distance, score = self._two_ply_candidate_result(
+                simulated,
+                own_color,
+                opponent,
+                engine,
+                settings,
+                candidate,
+                simulated_history,
+                opponent_analysis,
+                deadline,
+                "poison_check",
+                SELF_CHECK_TIMEOUT_MS,
+            )
+            if distance is not None:
+                rejected_candidates.add(candidate)
+                survival_candidates.append((candidate, distance))
+                continue
+
+            safe_candidates.append((candidate, score, candidate_index))
+
+        safe_choice = _best_safe_candidate(safe_candidates)
+        if safe_choice is not None:
+            safe_move, safe_score, _safe_index = safe_choice
+            if safe_move != engine_move:
+                logger.info(
+                    "poison_check replaced engine_move=%s safe_candidate=%s two_ply_score=%s",
+                    engine_move,
+                    safe_move,
+                    safe_score,
+                )
+            return safe_move
+
+        expanded_candidates = _expanded_poison_check_candidates(board, checked_candidates)
+        if expanded_candidates:
+            logger.info(
+                "poison_check expanding candidates count=%s rejected=%s",
+                len(expanded_candidates),
+                sorted(rejected_candidates),
+            )
+
+        for candidate in expanded_candidates:
+            checked_candidates.add(candidate)
+            remaining_ms = int((deadline - time.perf_counter()) * 1000)
+            if remaining_ms < MIN_POISON_CHECK_TIMEOUT_MS:
+                logger.info("poison_check expansion stopped candidate=%s remaining_ms=%s", candidate, remaining_ms)
+                break
+
+            check_timeout_ms = min(POISON_CHECK_TIMEOUT_MS, remaining_ms)
+            simulated = board.copy()
+            simulated[candidate] = own_color
+            simulated_history = _append_move_history(move_history, candidate, own_color)
+            opponent_analysis = engine.analyze(
+                simulated,
+                own_color=opponent,
+                settings=settings,
+                timeout_ms=check_timeout_ms,
+                move_history=simulated_history,
+                time_left_ms=max(check_timeout_ms + 1000, MATCH_BUDGET_MS - self.match_time_used_ms),
+            )
+            if _analysis_shows_forced_mate(opponent_analysis):
+                logger.info(
+                    "poison_check rejected expanded candidate=%s opponent_move=%s opponent_eval=%s",
+                    candidate,
+                    opponent_analysis.move,
+                    _latest_eval_text(opponent_analysis),
+                )
+                rejected_candidates.add(candidate)
+                distance = _forced_mate_distance(opponent_analysis)
+                if distance is not None:
+                    survival_candidates.append((candidate, distance))
+                continue
+
+            distance, _score = self._two_ply_candidate_result(
+                simulated,
+                own_color,
+                opponent,
+                engine,
+                settings,
+                candidate,
+                simulated_history,
+                opponent_analysis,
+                deadline,
+                "poison_check",
+                POISON_CHECK_TIMEOUT_MS,
+            )
+            if distance is not None:
+                rejected_candidates.add(candidate)
+                survival_candidates.append((candidate, distance))
+                continue
+
+            logger.info("poison_check rescued engine_move=%s expanded_candidate=%s", engine_move, candidate)
+            return candidate
+
+        survival_choice = _longest_survival_candidate(survival_candidates)
+        if survival_choice is not None:
+            survival_move, survival_distance = survival_choice
+            logger.info(
+                "poison_check found no safe candidates; using longest_survival move=%s distance=%s",
+                survival_move,
+                survival_distance,
+            )
+            return survival_move
+
+        if engine_move in rejected_candidates:
+            logger.info("poison_check found no safe candidates; dropping poisoned engine_move=%s", engine_move)
+            return None
+        logger.info("poison_check found no safe candidates; keeping unproven engine_move=%s", engine_move)
+        return engine_move
+
+    def _move_is_poisoned(
+        self,
+        board,
+        own_color,
+        engine,
+        settings,
+        move,
+        move_history,
+        deadline,
+        log_prefix,
+    ):
+        remaining_ms = int((deadline - time.perf_counter()) * 1000)
+        if remaining_ms < MIN_POISON_CHECK_TIMEOUT_MS:
+            logger.info("%s skipped move=%s remaining_ms=%s", log_prefix, move, remaining_ms)
+            return False
+
+        check_timeout_ms = min(POISON_CHECK_TIMEOUT_MS, remaining_ms)
+        simulated = board.copy()
+        simulated[move] = own_color
+        opponent_analysis = engine.analyze(
+            simulated,
+            own_color=opponent_color(own_color),
+            settings=settings,
+            timeout_ms=check_timeout_ms,
+            move_history=_append_move_history(move_history, move, own_color),
+            time_left_ms=max(check_timeout_ms + 1000, MATCH_BUDGET_MS - self.match_time_used_ms),
+        )
+        if not _analysis_shows_forced_mate(opponent_analysis):
+            return False
+
+        logger.info(
+            "%s rejected move=%s opponent_move=%s opponent_eval=%s",
+            log_prefix,
+            move,
+            opponent_analysis.move,
+            _latest_eval_text(opponent_analysis),
+        )
+        return True
+
     def _compute_recommendation(self, board, own_color, engine_path, settings, move_history=None):
         deadline = time.perf_counter() + TOTAL_THINK_BUDGET_MS / 1000
         pre_guard = tactical_recommendation(board, engine_move=None, own_color=own_color, deadline=deadline)
         if pre_guard.status != "fallback":
             source = self._recommendation_source_text(pre_guard.status, None)
             return pre_guard.move, source, pre_guard.status, pre_guard.urgent_moves, pre_guard.engine_move, [], None
+
+        opening_move = _opening_book_move(board, own_color, move_history)
+        if opening_move is not None:
+            source = self._recommendation_source_text("opening_book", None)
+            return opening_move, source, "opening_book", [], opening_move, [], None
 
         engine_move = None
         engine_source = None
@@ -689,7 +1157,8 @@ class WuziqiDetectorApp(tk.Tk):
                 config_path = apply_engine_settings_to_config_file(engine_path, settings)
                 if config_path is not None:
                     logger.info("engine config updated path=%s settings=%s", config_path, settings)
-                remaining_ms = int((deadline - time.perf_counter()) * 1000) - 2000
+                poison_reserve_ms = POISON_CHECK_RESERVE_MS
+                remaining_ms = int((deadline - time.perf_counter()) * 1000) - poison_reserve_ms
                 engine_timeout_ms = max(1000, min(ENGINE_THINK_TIMEOUT_MS, remaining_ms))
                 time_left_ms = max(engine_timeout_ms + 5000, MATCH_BUDGET_MS - self.match_time_used_ms)
                 analysis = engine.analyze(
@@ -702,15 +1171,44 @@ class WuziqiDetectorApp(tk.Tk):
                 )
                 engine_move = analysis.move
                 candidates = analysis.candidates
+                engine_move = self._select_non_poisoned_engine_move(
+                    board,
+                    own_color,
+                    engine,
+                    settings,
+                    engine_move,
+                    candidates,
+                    move_history,
+                    deadline,
+                )
                 if engine_move is not None:
                     engine_source = f"引擎：{Path(engine_path).name}"
             except Exception as exc:
                 logger.exception("engine recommendation failed: %s", exc)
 
         recommendation = tactical_recommendation(board, engine_move=engine_move, own_color=own_color, deadline=deadline)
+        final_move = recommendation.move
+        if (
+            engine is not None
+            and engine_move is not None
+            and final_move is not None
+            and final_move != engine_move
+            and self._move_is_poisoned(
+                board,
+                own_color,
+                engine,
+                settings,
+                final_move,
+                move_history,
+                deadline,
+                "final_poison_check",
+            )
+        ):
+            logger.info("final_poison_check reverted final_move=%s to engine_move=%s", final_move, engine_move)
+            final_move = engine_move
         source = self._recommendation_source_text(recommendation.status, engine_source)
         return (
-            recommendation.move,
+            final_move,
             source,
             recommendation.status,
             recommendation.urgent_moves,
@@ -790,6 +1288,15 @@ class WuziqiDetectorApp(tk.Tk):
         move = result.get("move")
         if move is None:
             return
+        board = getattr(self.last_detection_result, "stones", None)
+        if board is not None:
+            if not self._is_own_turn(board, self._own_color()):
+                logger.info("auto play skipped because it is not own turn")
+                return
+            row, col = move
+            if not (0 <= row < board.shape[0] and 0 <= col < board.shape[1]) or board[row, col] != 0:
+                logger.info("auto play skipped because move is occupied move=%s", move)
+                return
         if self.continuous_after_id is None:
             logger.info("auto play skipped because continuous detection is not running")
             return
@@ -812,6 +1319,13 @@ class WuziqiDetectorApp(tk.Tk):
         self.status_var.set(f"{self.status_var.get()}\n自动落子：已点击 {point[0]}, {point[1]}")
         # 落子后快速轮询，及时捕捉对方落子，避免 800ms 固定间隔漏帧
         self._schedule_fast_redetect()
+
+    def _is_own_turn(self, board, own_color):
+        black_count = int(np.count_nonzero(board == BLACK))
+        white_count = int(np.count_nonzero(board == WHITE))
+        if own_color == BLACK:
+            return black_count == white_count
+        return black_count == white_count + 1
 
     def _click_screen_point(self, point):
         if not click_screen_point(point):
@@ -933,6 +1447,8 @@ class WuziqiDetectorApp(tk.Tk):
             return "本地战术：危险，无法一手全防"
         if status == "threat_guard":
             return "本地战术：连续威胁防守"
+        if status == "opening_book":
+            return "opening book"
         if status == "engine" and engine_source is not None:
             return engine_source
         return "内置保底"

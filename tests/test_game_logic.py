@@ -1,6 +1,7 @@
 import numpy as np
 import time
 
+from wuziqi_detector import game_logic as game_logic_module
 from wuziqi_detector.game_logic import (
     BLACK,
     WHITE,
@@ -246,6 +247,136 @@ def test_tactical_recommendation_rejects_engine_move_that_allows_forcing_threat_
 
     assert recommendation.status == "threat_guard"
     assert recommendation.move in {(9, 6), (10, 1), (10, 4)}
+
+
+def test_tactical_recommendation_rejects_blockable_win_that_loses_initiative():
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in [
+        (7, 7, BLACK),
+        (6, 6, WHITE),
+        (6, 5, BLACK),
+        (7, 6, WHITE),
+        (8, 6, BLACK),
+        (8, 5, WHITE),
+        (9, 4, BLACK),
+        (10, 4, WHITE),
+        (9, 7, BLACK),
+        (10, 7, WHITE),
+        (9, 6, BLACK),
+        (9, 8, WHITE),
+        (11, 6, BLACK),
+        (11, 5, WHITE),
+        (10, 8, BLACK),
+        (11, 9, WHITE),
+        (5, 7, BLACK),
+        (6, 7, WHITE),
+        (5, 8, BLACK),
+        (5, 9, WHITE),
+        (6, 8, BLACK),
+        (10, 9, WHITE),
+        (7, 9, BLACK),
+        (8, 10, WHITE),
+        (4, 8, BLACK),
+        (7, 8, WHITE),
+        (4, 7, BLACK),
+        (11, 10, WHITE),
+        (8, 7, BLACK),
+    ]:
+        board[row, col] = stone
+
+    recommendation = tactical_recommendation(board, engine_move=(12, 11), own_color=WHITE)
+
+    assert recommendation.status == "threat_guard"
+    assert recommendation.move != (12, 11)
+    assert recommendation.engine_move == (12, 11)
+
+
+def test_risk_reduction_scores_current_threat_endpoints_without_full_board_scan(monkeypatch):
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col in [
+        (7, 5),
+        (7, 6),
+        (7, 7),
+        (5, 10),
+        (6, 10),
+        (7, 10),
+    ]:
+        board[row, col] = BLACK
+
+    calls = 0
+    original_threat_moves = game_logic_module._threat_moves
+
+    def counted_threat_moves(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return original_threat_moves(*args, **kwargs)
+
+    monkeypatch.setattr(game_logic_module, "_threat_moves", counted_threat_moves)
+
+    move = game_logic_module._choose_risk_reduction_move(board, WHITE)
+
+    assert move in {(7, 4), (7, 8), (4, 10), (8, 10)}
+    assert calls <= 12
+
+
+def test_tactical_recommendation_keeps_engine_move_when_it_blocks_multi_threat():
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in [
+        (7, 7, BLACK),
+        (6, 7, WHITE),
+        (5, 6, BLACK),
+        (6, 6, WHITE),
+        (6, 8, BLACK),
+        (5, 8, WHITE),
+        (7, 9, BLACK),
+        (7, 6, WHITE),
+        (4, 9, BLACK),
+        (5, 9, WHITE),
+        (5, 10, BLACK),
+        (6, 11, WHITE),
+        (8, 10, BLACK),
+        (5, 7, WHITE),
+        (7, 10, BLACK),
+    ]:
+        board[row, col] = stone
+
+    recommendation = tactical_recommendation(board, engine_move=(6, 10), own_color=WHITE)
+
+    assert recommendation.status == "threat_guard"
+    assert recommendation.move == (6, 10)
+    assert recommendation.urgent_moves == [(6, 10)]
+
+
+def test_tactical_recommendation_does_not_replace_engine_move_with_forcing_loss_from_lost_game():
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in [
+        (7, 7, BLACK),
+        (6, 7, WHITE),
+        (6, 6, BLACK),
+        (7, 6, WHITE),
+        (8, 5, BLACK),
+        (8, 7, WHITE),
+        (5, 5, BLACK),
+        (4, 4, WHITE),
+        (6, 5, BLACK),
+        (7, 5, WHITE),
+        (7, 4, BLACK),
+        (6, 3, WHITE),
+        (8, 3, BLACK),
+        (9, 2, WHITE),
+        (8, 4, BLACK),
+        (8, 2, WHITE),
+        (10, 4, BLACK),
+        (6, 4, WHITE),
+        (9, 5, BLACK),
+        (8, 6, WHITE),
+        (9, 7, BLACK),
+    ]:
+        board[row, col] = stone
+
+    recommendation = tactical_recommendation(board, engine_move=(5, 3), own_color=WHITE)
+
+    assert recommendation.status != "threat_guard" or recommendation.move != (8, 8)
 
 
 def test_tactical_recommendation_uses_engine_move_when_threat_guard_deadline_expired():

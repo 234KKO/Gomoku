@@ -1,0 +1,6 @@
+# Verified loss-review replies go here.
+{"prefix":"h8i9h6i10h7","reply":"h9","color":"white","weight":220,"source":"selfplay_final_verify_2026-06-05","verified":true,"white_eval":"+M23","verification":"data/selfplay/candidates_final_verify.jsonl"}
+{"prefix":"h8i9g7i10f7","reply":"h11","color":"white","weight":220,"source":"selfplay_final_verify_2026-06-05","verified":true,"white_eval":"+M31","verification":"data/selfplay/candidates_final_verify.jsonl"}
+{"prefix":"h8i9g7g9f6","reply":"i10","color":"white","weight":220,"source":"selfplay_final_verify_2026-06-05","verified":true,"white_eval":"+M33","verification":"data/selfplay/candidates_final_verify.jsonl"}
+{"prefix":"h8i9i7g9j6","reply":"g10","color":"white","weight":220,"source":"selfplay_final_verify_2026-06-05","verified":true,"white_eval":"+M33","verification":"data/selfplay/candidates_final_verify.jsonl"}
+{"prefix":"h8h9h6i10i8","reply":"g8","color":"white","weight":220,"source":"selfplay_final_verify_2026-06-06","verified":true,"white_eval":"+M23","verification":"data/selfplay/unknown_final_verify.jsonl"}
