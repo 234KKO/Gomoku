@@ -59,6 +59,16 @@ def handle_match_event_payload(payload: dict, log_path: str | Path) -> dict:
         "last_move": move_to_code((history[-1][0], history[-1][1])) if history else None,
         "last_color": _color_name(history[-1][2]) if history else None,
     }
+    result = str(payload.get("result", "")).strip().lower()
+    winner = str(payload.get("winner", "")).strip().lower()
+    if result:
+        row["result"] = result
+    if winner:
+        row["winner"] = winner
+    if payload.get("batchIndex") is not None:
+        row["batch_index"] = int(payload["batchIndex"])
+    if payload.get("batchTarget") is not None:
+        row["batch_target"] = int(payload["batchTarget"])
     append_jsonl_unique(log_path, row, key_fields=("event", "sequence"))
     return {"ok": True, "sequence": sequence, "move_count": len(history)}
 

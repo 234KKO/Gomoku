@@ -14,3 +14,4 @@ logs/
 
 # 本地参考项目，非运行时依赖
 gomoku-calculator-master/
+data/local_match/archive/

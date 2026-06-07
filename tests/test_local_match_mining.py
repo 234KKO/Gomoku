@@ -40,6 +40,29 @@ def test_handle_match_event_payload_records_position_jsonl(tmp_path):
     ]
 
 
+def test_handle_match_event_payload_records_terminal_metadata(tmp_path):
+    log_path = tmp_path / "positions.jsonl"
+
+    result = handle_match_event_payload(
+        {
+            "sequence": "h8g9f9g8g7",
+            "source": "gomocalc_local",
+            "result": "loss",
+            "winner": "black",
+            "batchIndex": 3,
+            "batchTarget": 20,
+        },
+        log_path=log_path,
+    )
+
+    rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert result == {"ok": True, "sequence": "h8g9f9g8g7", "move_count": 5}
+    assert rows[0]["result"] == "loss"
+    assert rows[0]["winner"] == "black"
+    assert rows[0]["batch_index"] == 3
+    assert rows[0]["batch_target"] == 20
+
+
 def test_mine_white_reply_appends_low_popularity_safe_pending_and_confirm_job(tmp_path):
     reply = code_to_move("g9")
     black_reply = code_to_move("h9")
