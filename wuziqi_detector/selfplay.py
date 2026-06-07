@@ -7,7 +7,7 @@ import numpy as np
 
 from .counterbook import build_board, latest_eval_text, parse_gomocalc_moves
 from .engine import MATCH_BUDGET_MS, EngineAnalysis, EngineSettings
-from .game_logic import BLACK, EMPTY, WHITE, MoveHistory
+from .game_logic import BLACK, EMPTY, WHITE, MoveHistory, winning_moves
 from .opening_candidates import OpeningCandidate
 from .opening_book import BookEntry, code_to_move, history_to_sequence, move_to_code
 
@@ -115,9 +115,13 @@ def run_selfplay_job(
             stop_reason = "invalid_move"
             break
 
+        move_wins = move in winning_moves(board, own_color)
         history = [*history, (move[0], move[1], own_color)]
         step = _analysis_to_step(len(history), own_color, move, analysis)
         steps.append(step)
+        if move_wins:
+            stop_reason = "black_win" if own_color == BLACK else "white_win"
+            break
         if _is_forced_mate_eval(step.eval_text):
             stop_reason = "forced_mate"
             break

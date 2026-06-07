@@ -29,6 +29,16 @@ def test_classify_selfplay_row_interprets_mate_from_side_to_move():
     assert classify_selfplay_row(_row("d", "black", "-M13")).signal == Signal.BLACK_FORCED_LOSS
 
 
+def test_classify_selfplay_row_uses_terminal_win_stop_reason_before_eval_text():
+    black_win = classify_selfplay_row(_row("black-terminal", "black", "-612", stop_reason="black_win"))
+    white_win = classify_selfplay_row(_row("white-terminal", "white", "-44", stop_reason="white_win"))
+
+    assert black_win.signal == Signal.BLACK_FORCED_MATE
+    assert black_win.last_eval == "win"
+    assert white_win.signal == Signal.WHITE_FORCED_MATE
+    assert white_win.last_eval == "win"
+
+
 def test_classify_selfplay_row_normalizes_score_to_white_perspective():
     white_score = classify_selfplay_row(_row("a", "white", "-80", stop_reason="max_plies"))
     black_score = classify_selfplay_row(_row("b", "black", "80", stop_reason="max_plies"))

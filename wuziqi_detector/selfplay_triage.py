@@ -64,6 +64,12 @@ def classify_selfplay_row(row: dict) -> TriagedRow:
 
     last = steps[-1]
     color = str(last.get("color", "")).strip().lower()
+    stop_reason = str(row.get("stop_reason", "")).strip().lower()
+    if stop_reason == "black_win":
+        return TriagedRow(row=row, signal=Signal.BLACK_FORCED_MATE, last_color="black", last_eval="win", white_score=None)
+    if stop_reason == "white_win":
+        return TriagedRow(row=row, signal=Signal.WHITE_FORCED_MATE, last_color="white", last_eval="win", white_score=None)
+
     eval_text = str(last.get("eval", "") or "").strip()
     eval_upper = eval_text.upper()
     if eval_upper.startswith("+M"):

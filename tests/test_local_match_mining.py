@@ -63,6 +63,25 @@ def test_handle_match_event_payload_records_terminal_metadata(tmp_path):
     assert rows[0]["batch_target"] == 20
 
 
+def test_handle_match_event_payload_keeps_repeated_terminal_sequence_across_batch_games(tmp_path):
+    log_path = tmp_path / "positions.jsonl"
+    payload = {
+        "sequence": "h8h9g9g8f7",
+        "source": "gomocalc_local",
+        "result": "loss",
+        "winner": "black",
+        "batchTarget": 20,
+    }
+
+    handle_match_event_payload({**payload, "batchIndex": 7}, log_path=log_path)
+    handle_match_event_payload({**payload, "batchIndex": 19}, log_path=log_path)
+    handle_match_event_payload({**payload, "batchIndex": 19}, log_path=log_path)
+
+    rows = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    assert [row["batch_index"] for row in rows] == [7, 19]
+    assert [row["sequence"] for row in rows] == [payload["sequence"], payload["sequence"]]
+
+
 def test_mine_white_reply_appends_low_popularity_safe_pending_and_confirm_job(tmp_path):
     reply = code_to_move("g9")
     black_reply = code_to_move("h9")
@@ -157,6 +176,37 @@ def test_mine_white_reply_skips_poison_candidate(tmp_path):
 
     assert result.accepted is False
     assert result.reason == "poison"
+    assert not pending.exists()
+    assert not jobs.exists()
+
+
+def test_mine_white_reply_skips_candidate_already_rejected_by_confirmation(tmp_path):
+    class FailingEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            raise AssertionError("rejected candidate should be skipped before engine analysis")
+
+    pending = tmp_path / "white_surprise_book_mined_pending.jsonl"
+    jobs = tmp_path / "jobs_white_surprise_mined_confirm.jsonl"
+    rejected = tmp_path / "white_surprise_book_mined_rejected.jsonl"
+    rejected.write_text(
+        '{"prefix":"h8","reply":"g9","color":"white","reason":"confirm_white_forced_loss"}\n',
+        encoding="utf-8",
+    )
+
+    result = mine_white_reply(
+        "h8g9",
+        engine=FailingEngine(),
+        settings=EngineSettings(),
+        games=[],
+        config=LocalMatchMiningConfig(
+            pending_path=pending,
+            confirm_jobs_path=jobs,
+            rejected_path=rejected,
+        ),
+    )
+
+    assert result.accepted is False
+    assert result.reason == "rejected"
     assert not pending.exists()
     assert not jobs.exists()
 

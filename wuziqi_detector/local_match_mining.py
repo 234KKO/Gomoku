@@ -22,6 +22,7 @@ class LocalMatchMiningConfig:
     log_path: Path = Path("data/local_match/positions.jsonl")
     pending_path: Path = Path("data/books/white_surprise_book_mined_pending.jsonl")
     confirm_jobs_path: Path = Path("data/selfplay/jobs_white_surprise_mined_confirm.jsonl")
+    rejected_path: Path = Path("data/books/white_surprise_book_mined_rejected.jsonl")
     max_popularity: int = 1
     max_eval_gap: int = 80
     min_final_score: int = 0
@@ -69,7 +70,8 @@ def handle_match_event_payload(payload: dict, log_path: str | Path) -> dict:
         row["batch_index"] = int(payload["batchIndex"])
     if payload.get("batchTarget") is not None:
         row["batch_target"] = int(payload["batchTarget"])
-    append_jsonl_unique(log_path, row, key_fields=("event", "sequence"))
+    key_fields = ("event", "sequence", "batch_index") if "batch_index" in row else ("event", "sequence")
+    append_jsonl_unique(log_path, row, key_fields=key_fields)
     return {"ok": True, "sequence": sequence, "move_count": len(history)}
 
 
@@ -93,6 +95,8 @@ def mine_white_reply(
     reply = move_to_code((reply_stone[0], reply_stone[1]))
     if len(prefix_history) % 2 != 1:
         return LocalMatchMiningResult(False, "prefix_not_black_turn", prefix, reply)
+    if is_rejected_candidate(config.rejected_path, prefix, reply, "white"):
+        return LocalMatchMiningResult(False, "rejected", prefix, reply)
 
     popularity = opening_candidates_from_games(
         games,
@@ -200,6 +204,22 @@ def append_jsonl_unique(path: str | Path, row: dict, key_fields: tuple[str, ...]
     with target.open("a", encoding="utf-8", newline="\n") as file:
         file.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
     return True
+
+
+def is_rejected_candidate(path: str | Path, prefix: str, reply: str, color: str) -> bool:
+    source = Path(path)
+    if not source.exists():
+        return False
+    target = (prefix, reply, color)
+    with source.open("r", encoding="utf-8") as file:
+        for line in file:
+            line = line.strip()
+            if not line or line.startswith("#"):
+                continue
+            row = json.loads(line)
+            if (row.get("prefix"), row.get("reply"), row.get("color")) == target:
+                return True
+    return False
 
 
 def move_to_sequence(history) -> str:

@@ -117,6 +117,44 @@ def test_run_selfplay_job_stops_on_forced_mate_eval():
     assert result.steps[0].eval_text == "+M13"
 
 
+def test_run_selfplay_job_stops_when_move_completes_five_before_next_analysis():
+    class FakeEngine:
+        def __init__(self):
+            self.calls = 0
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.calls += 1
+            if self.calls == 1:
+                return EngineAnalysis(
+                    move=(6, 4),
+                    lines=[EngineLine(depth="20", eval_text="-612", pv=[(6, 4)])],
+                    candidates=[(6, 4)],
+                )
+            return EngineAnalysis(
+                move=(5, 10),
+                lines=[EngineLine(depth="38", eval_text="+M31", pv=[(5, 10)])],
+                candidates=[(5, 10)],
+            )
+
+    engine = FakeEngine()
+    result = run_selfplay_job(
+        SelfPlayJob(
+            id="terminal",
+            source="manual",
+            prefix="h8h9g9g7f10e11h10f8i10g10i8i9j8k8j10l10j9j7j12j11i11k13h12k9i12g12i13i14g11j14",
+            max_plies=66,
+            timeout_ms=1000,
+        ),
+        engine,
+        EngineSettings(),
+    )
+
+    assert engine.calls == 1
+    assert result.stop_reason == "black_win"
+    assert result.final_sequence.endswith("e9")
+    assert [step.move for step in result.steps] == ["e9"]
+
+
 def test_jobs_from_book_entries_start_after_verified_reply():
     jobs = jobs_from_book_entries(
         [
