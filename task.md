@@ -4,7 +4,7 @@
 
 **Goal:** Finish the remaining balanced / black_advantage white-surprise sweep from batch16 through batch23, writing verified poisoned replies into Anti-Book and marking each task complete only after tests and process checks pass.
 
-**Architecture:** Each task scans exactly 6 opening prefixes, confirms any pending white replies by selfplay, triages the results, updates regression tests before Anti-Book entries, then verifies locally. Tasks are sequential because each batch creates new Anti-Book knowledge that the next batch should respect.
+**Architecture:** Each task scans exactly 6 opening prefixes, confirms any pending white replies by selfplay, triages the results, updates regression tests before Anti-Book entries, then verifies locally. Tasks are sequential because each batch creates new Anti-Book knowledge that the next batch should respect, and the controller must throttle subagent creation to reduce 429 retry failures.
 
 **Tech Stack:** Python, pytest, Rapfi (`Rapfi-engine/pbrain-rapfi-windows-avx2.exe`), JSONL data files, PowerShell.
 
@@ -16,11 +16,19 @@
 - Do not ask the user whether to continue between tasks.
 - Do not revert unrelated changes.
 - Do not commit unless the user explicitly asks.
-- Use one fresh subagent per task if available:
+- Use exactly one fresh subagent per task if available:
+  - Never run multiple batch workers in parallel.
   - Spawn worker with `fork_context:false`.
   - Give the worker only this `task.md`, the target task block, and the shared execution protocol.
   - After the worker finishes, verify the changed files and tests in the controller context.
-  - Close that worker, then spawn a new worker for the next unchecked task.
+  - Close that worker before starting any next worker.
+  - Wait at least 60 seconds after closing the worker before spawning the next unchecked task:
+
+```powershell
+Start-Sleep -Seconds 60
+```
+
+  - If a worker fails with `429 Too Many Requests`, close it, wait at least 180 seconds, then retry the same batch once inline or with a new fresh worker. Do not launch another subagent during the cooldown.
 - If subagents are unavailable, execute tasks inline, but keep each batch as a strict checkpoint and reload `task.md` before the next task.
 - A task checkbox may be marked complete only after:
   - scan outputs exist,
