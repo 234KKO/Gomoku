@@ -1,0 +1,6 @@
+Scanned 6 prefixes and 72 white replies.
+Summary: {'longest_survival': 0, 'poison': 50, 'safe': 22}
+Second-pass filters: 7
+Wrote 4 pending rows to data/books/white_surprise_book_batch8_pending.jsonl
+Wrote audit rows to data/books/white_surprise_book_batch8_audit.jsonl
+Wrote 2 confirm jobs to data/selfplay/jobs_white_surprise_batch8_confirm.jsonl

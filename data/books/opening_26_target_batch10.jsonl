@@ -1,0 +1,6 @@
+{"opening":"疏星","family":"direct","black3":"j10","white4":"i9","black5":"i8","verdict":"balanced","source":"white_surprise_target_batch10","verified":false}
+{"opening":"长星","family":"indirect","black3":"j10","white4":"h9","black5":"i10","verdict":"balanced","source":"white_surprise_target_batch10","verified":false}
+{"opening":"水月","family":"indirect","black3":"j7","white4":"i7","black5":"i8","verdict":"balanced","source":"white_surprise_target_batch10","verified":false}
+{"opening":"流星","family":"indirect","black3":"j6","white4":"i7","black5":"i6","verdict":"balanced","source":"white_surprise_target_batch10","verified":false}
+{"opening":"残月","family":"direct","black3":"j9","white4":"g8","black5":"i8","verdict":"black_advantage","source":"white_surprise_target_batch10","verified":false}
+{"opening":"金星","family":"direct","black3":"j8","white4":"i10","black5":"i9","verdict":"black_advantage","source":"white_surprise_target_batch10","verified":false}

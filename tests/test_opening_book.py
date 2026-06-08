@@ -5,6 +5,7 @@ import numpy as np
 
 from wuziqi_detector.game_logic import BLACK, WHITE
 from wuziqi_detector.opening_book import (
+    BookEntry,
     OpeningBook,
     code_to_move,
     history_to_sequence,
@@ -12,6 +13,7 @@ from wuziqi_detector.opening_book import (
     load_book_entries,
     load_counter_book_entries,
     move_to_code,
+    sequence_to_moves,
 )
 
 
@@ -345,3 +347,57 @@ def test_anti_book_blocks_descendants_after_poisoned_move(tmp_path):
         board[row, col] = stone
 
     assert book.find_move(board, WHITE, history) is None
+
+
+def test_real_anti_book_blocks_recent_white_surprise_avoid_moves():
+    avoid_moves = [
+        ("h8i9g7h9g10", "g8"),
+        ("h8i9j6h9j8", "i7"),
+        ("h8i9j6h9j8", "j7"),
+        ("h8i9g7g9h9", "i8"),
+        ("h8i9j9j8i7", "i8"),
+        ("h8i9j8i8h9", "g9"),
+        ("h8h9j10i9j8", "j11"),
+        ("h8i9j9j8i8", "i7"),
+        ("h8i9j10h9i8", "i7"),
+        ("h8i9j10h9j8", "j7"),
+        ("h8i9j10h9i11", "g9"),
+        ("h8i9j10h9i11", "h12"),
+        ("h8i9j10i7i8", "h9"),
+        ("h8i9j9i8j8", "h9"),
+        ("h8i9j10h11i8", "j8"),
+        ("h8i9j10h11i11", "j8"),
+        ("h8i9j10i7k9", "l8"),
+        ("h8i9j10h11i11", "h10"),
+        ("h8i9j9j8k7", "i8"),
+        ("h8i9j10h11j9", "i11"),
+        ("h8i9j9j8k7", "j7"),
+        ("h8i9j10h11j9", "i8"),
+        ("h8i9j10h11j9", "j11"),
+    ]
+    anti_entries = load_anti_book_entries(Path("data/books/anti_book.jsonl"))
+
+    for prefix, bad_move in avoid_moves:
+        moves = sequence_to_moves(prefix)
+        history = [
+            (row, col, BLACK if index % 2 == 0 else WHITE)
+            for index, (row, col) in enumerate(moves)
+        ]
+        board = np.zeros((15, 15), dtype=np.uint8)
+        for row, col, stone in history:
+            board[row, col] = stone
+        book = OpeningBook(
+            entries=[
+                BookEntry(
+                    sequence=prefix,
+                    next=bad_move,
+                    color=WHITE,
+                    weight=999,
+                    source="recent_avoid_regression",
+                    verified=True,
+                )
+            ],
+            anti_entries=anti_entries,
+        )
+
+        assert book.find_move(board, WHITE, history) is None
