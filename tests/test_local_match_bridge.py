@@ -13,7 +13,7 @@ from wuziqi_detector.local_match_bridge import (
     handle_match_event_payload,
     sequence_to_history,
 )
-from wuziqi_detector.opening_book import BookEntry, code_to_move
+from wuziqi_detector.opening_book import AntiBookEntry, BookEntry, code_to_move
 
 
 def test_sequence_to_history_converts_gomocalc_sequence_to_stones():
@@ -124,6 +124,40 @@ def test_decide_white_move_rejects_anti_book_engine_fallback_move():
     )
 
     assert result.move != "g9"
+    assert result.source == "fallback"
+    assert result.reason == "anti_book_blocked_engine"
+
+
+def test_decide_white_move_rejects_symmetric_anti_book_engine_fallback_move():
+    class PoisonEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            return type(
+                "Analysis",
+                (),
+                {
+                    "move": code_to_move("h10"),
+                    "lines": [],
+                    "candidates": [],
+                    "raw_output": "",
+                },
+            )()
+
+    result = decide_white_move(
+        "h8i9i10",
+        engine=PoisonEngine(),
+        book_entries=[],
+        anti_entries=[
+            AntiBookEntry(
+                prefix="h8g9g10",
+                bad_move="h10",
+                reason="known_loss",
+                black_eval="-M44",
+                source="fixture",
+            )
+        ],
+    )
+
+    assert result.move != "h10"
     assert result.source == "fallback"
     assert result.reason == "anti_book_blocked_engine"
 

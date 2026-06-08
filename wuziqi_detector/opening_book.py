@@ -185,9 +185,15 @@ class OpeningBook:
         for entry in anti_entries:
             prefix_moves = sequence_to_moves(entry.prefix)
             canonical_sequence, transform = _canonical_moves(prefix_moves)
-            bad_move = transform.apply(code_to_move(entry.bad_move), BOARD_SIZE)
-            self._anti_moves.add((canonical_sequence, bad_move))
-            self._anti_sequences.add(tuple([*prefix_moves, code_to_move(entry.bad_move)]))
+            bad_move = code_to_move(entry.bad_move)
+            self._anti_moves.add((canonical_sequence, transform.apply(bad_move, BOARD_SIZE)))
+            anti_sequence = tuple([*prefix_moves, bad_move])
+            self._anti_sequences.add(anti_sequence)
+            if len(prefix_moves) >= 3:
+                for anti_transform in TRANSFORMS:
+                    self._anti_sequences.add(
+                        tuple(anti_transform.apply(move, BOARD_SIZE) for move in anti_sequence)
+                    )
 
     def _insert_entry(self, moves: list[tuple[int, int]], stored: _StoredEntry) -> None:
         node = self.root
@@ -205,10 +211,9 @@ class OpeningBook:
         if move_history is None:
             return None
         exact_sequence = history_to_sequence(move_history)
-        exact_moves = tuple((row, col) for row, col, _stone in move_history)
-        if _has_anti_sequence_prefix(exact_moves, self._anti_sequences):
+        if self.has_anti_sequence_prefix(move_history):
             return None
-        sequence, transform = _canonical_history(move_history)
+        _sequence, transform = _canonical_history(move_history)
         current_moves = tuple(transform.apply((row, col), BOARD_SIZE) for row, col, _stone in move_history)
         inverse_transform = TRANSFORM_BY_NAME[transform.inverse_name]
         node = _find_trie_node(self.root, current_moves)
@@ -225,12 +230,28 @@ class OpeningBook:
         )
         for stored in candidates:
             move = inverse_transform.apply(stored.next_move, BOARD_SIZE)
-            candidate_sequence = (*exact_moves, move)
-            if (sequence, stored.next_move) in self._anti_moves or candidate_sequence in self._anti_sequences:
+            if self.is_anti_move(move_history, move):
                 continue
             if _is_empty(board, move):
                 return move
         return None
+
+    def is_anti_move(
+        self,
+        move_history: MoveHistory | None,
+        move: tuple[int, int] | None,
+    ) -> bool:
+        if move_history is None or move is None:
+            return False
+        prefix_moves = tuple((row, col) for row, col, _stone in move_history)
+        sequence, transform = _canonical_moves(list(prefix_moves))
+        return (sequence, transform.apply(move, BOARD_SIZE)) in self._anti_moves
+
+    def has_anti_sequence_prefix(self, move_history: MoveHistory | None) -> bool:
+        if move_history is None:
+            return False
+        current_moves = tuple((row, col) for row, col, _stone in move_history)
+        return _has_anti_sequence_prefix(current_moves, self._anti_sequences)
 
 
 def load_anti_book_entries(path: str | Path) -> list[AntiBookEntry]:

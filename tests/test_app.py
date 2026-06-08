@@ -7,7 +7,7 @@ from app import WuziqiDetectorApp, format_analysis_summary, format_move_sequence
 from wuziqi_detector.detector import BoardDetectionResult
 from wuziqi_detector.engine import EngineAnalysis, EngineLine, EngineSettings
 from wuziqi_detector.game_logic import BLACK, EMPTY, WHITE, TacticalRecommendation
-from wuziqi_detector.opening_book import BookEntry, OpeningBook, code_to_move, sequence_to_moves
+from wuziqi_detector.opening_book import AntiBookEntry, BookEntry, OpeningBook, code_to_move, sequence_to_moves
 
 
 def _history_from_sequence(sequence):
@@ -422,6 +422,62 @@ def test_compute_recommendation_skips_poisoned_opening_book_reply():
     assert status == "fallback"
     assert candidates == []
     assert analysis is None
+
+
+def test_compute_recommendation_rejects_symmetric_anti_book_engine_move(monkeypatch):
+    class FakeEngine:
+        def __init__(self):
+            self.calls = 0
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.calls += 1
+            if self.calls == 1:
+                return EngineAnalysis(
+                    move=code_to_move("h10"),
+                    lines=[EngineLine(depth="1", eval_text="0", pv=[])],
+                    candidates=[code_to_move("j9")],
+                )
+            return EngineAnalysis(
+                move=code_to_move("h9"),
+                lines=[EngineLine(depth="1", eval_text="0", pv=[])],
+                candidates=[],
+            )
+
+    engine = FakeEngine()
+    book = OpeningBook(
+        anti_entries=[
+            AntiBookEntry(
+                prefix="h8g9g10",
+                bad_move="h10",
+                reason="known_loss",
+                black_eval="-M44",
+                source="fixture",
+            )
+        ]
+    )
+    monkeypatch.setattr("app._default_opening_book", lambda: book)
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+    history = _history_from_sequence("h8i9i10")
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, status, _urgent, engine_move, candidates, analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(thread_num=8, hash_mb=128),
+        history,
+    )
+
+    assert move == code_to_move("j9")
+    assert engine_move == code_to_move("j9")
+    assert status == "engine"
+    assert candidates == [code_to_move("j9")]
+    assert analysis is not None
 
 
 def test_compute_recommendation_uses_injected_file_backed_opening_book(monkeypatch):

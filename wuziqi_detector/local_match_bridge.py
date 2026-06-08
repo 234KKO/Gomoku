@@ -106,7 +106,7 @@ def decide_white_move(
         if (
             analysis.move is not None
             and _is_empty(board, analysis.move)
-            and not _is_anti_move(anti_entries, sequence, analysis.move)
+            and not book.is_anti_move(history, analysis.move)
         ):
             return LocalBridgeDecision(
                 move=move_to_code(analysis.move),
@@ -116,8 +116,8 @@ def decide_white_move(
             )
 
     fallback = choose_fallback_move(board, own=WHITE, opponent=BLACK)
-    if fallback is not None and _is_anti_move(anti_entries, sequence, fallback):
-        fallback = _first_non_anti_empty_move(board, anti_entries, sequence)
+    if fallback is not None and book.is_anti_move(history, fallback):
+        fallback = _first_non_anti_empty_move(board, book, history)
     return LocalBridgeDecision(
         move=move_to_code(fallback) if fallback is not None else None,
         source="fallback",
@@ -335,19 +335,10 @@ def _is_empty(board: np.ndarray, move: tuple[int, int]) -> bool:
     return 0 <= row < board.shape[0] and 0 <= col < board.shape[1] and int(board[row, col]) == 0
 
 
-def _is_anti_move(
-    anti_entries: Iterable[AntiBookEntry],
-    sequence: str,
-    move: tuple[int, int],
-) -> bool:
-    reply = move_to_code(move)
-    return any(entry.prefix == sequence and entry.bad_move == reply for entry in anti_entries)
-
-
 def _first_non_anti_empty_move(
     board: np.ndarray,
-    anti_entries: Iterable[AntiBookEntry],
-    sequence: str,
+    book: OpeningBook,
+    history: MoveHistory,
 ) -> tuple[int, int] | None:
     center = (board.shape[0] // 2, board.shape[1] // 2)
     moves = [
@@ -358,7 +349,7 @@ def _first_non_anti_empty_move(
     ]
     moves.sort(key=lambda move: ((move[0] - center[0]) ** 2 + (move[1] - center[1]) ** 2, move))
     for move in moves:
-        if not _is_anti_move(anti_entries, sequence, move):
+        if not book.is_anti_move(history, move):
             return move
     return None
 

@@ -272,6 +272,12 @@ def _opening_book_move(board, own_color, move_history) -> tuple[int, int] | None
     return None
 
 
+def _anti_book_blocks_move(move_history, move: tuple[int, int] | None) -> bool:
+    if not move_history or move is None:
+        return False
+    return _default_opening_book().is_anti_move(move_history, move)
+
+
 def click_screen_point(point):
     if point is None:
         return False
@@ -942,6 +948,19 @@ class WuziqiDetectorApp(tk.Tk):
         ordered_candidates = _ordered_poison_check_candidates(board, engine_move, candidates)
         if not ordered_candidates:
             return engine_move
+        anti_blocked_candidates = [
+            candidate for candidate in ordered_candidates if _anti_book_blocks_move(move_history, candidate)
+        ]
+        if anti_blocked_candidates:
+            logger.info(
+                "anti_book rejected engine candidates=%s",
+                sorted(anti_blocked_candidates),
+            )
+            ordered_candidates = [
+                candidate for candidate in ordered_candidates if candidate not in anti_blocked_candidates
+            ]
+            if not ordered_candidates:
+                return None if engine_move in anti_blocked_candidates else engine_move
 
         opponent = opponent_color(own_color)
         rejected_candidates: set[tuple[int, int]] = set()
@@ -1019,7 +1038,11 @@ class WuziqiDetectorApp(tk.Tk):
                 )
             return safe_move
 
-        expanded_candidates = _expanded_poison_check_candidates(board, checked_candidates)
+        expanded_candidates = [
+            candidate
+            for candidate in _expanded_poison_check_candidates(board, checked_candidates)
+            if not _anti_book_blocks_move(move_history, candidate)
+        ]
         if expanded_candidates:
             logger.info(
                 "poison_check expanding candidates count=%s rejected=%s",
@@ -1188,6 +1211,17 @@ class WuziqiDetectorApp(tk.Tk):
 
         recommendation = tactical_recommendation(board, engine_move=engine_move, own_color=own_color, deadline=deadline)
         final_move = recommendation.move
+        if _anti_book_blocks_move(move_history, final_move):
+            logger.info("anti_book rejected final_move=%s", final_move)
+            if (
+                engine_move is not None
+                and engine_move != final_move
+                and _is_empty_board_point(board, engine_move)
+                and not _anti_book_blocks_move(move_history, engine_move)
+            ):
+                final_move = engine_move
+            else:
+                final_move = None
         if (
             engine is not None
             and engine_move is not None

@@ -5,6 +5,7 @@ import numpy as np
 
 from wuziqi_detector.game_logic import BLACK, WHITE
 from wuziqi_detector.opening_book import (
+    AntiBookEntry,
     BookEntry,
     OpeningBook,
     code_to_move,
@@ -341,6 +342,42 @@ def test_anti_book_blocks_descendants_after_poisoned_move(tmp_path):
         (7, 7, BLACK),
         (6, 6, WHITE),
         (5, 6, BLACK),
+    ]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    assert book.find_move(board, WHITE, history) is None
+
+
+def test_anti_book_blocks_symmetric_descendants_after_poisoned_move():
+    book = OpeningBook(
+        entries=[
+            BookEntry(
+                sequence="h8g9g10h10f8",
+                next="g8",
+                color=WHITE,
+                weight=100,
+                source="test",
+                verified=True,
+            )
+        ],
+        anti_entries=[
+            AntiBookEntry(
+                prefix="h8g9g10",
+                bad_move="h10",
+                reason="black_forced_mate",
+                black_eval="+M13",
+                source="test",
+            )
+        ],
+    )
+    history = [
+        (7, 7, BLACK),
+        (6, 8, WHITE),
+        (5, 8, BLACK),
+        (5, 7, WHITE),
+        (7, 9, BLACK),
     ]
     board = np.zeros((15, 15), dtype=np.uint8)
     for row, col, stone in history:
