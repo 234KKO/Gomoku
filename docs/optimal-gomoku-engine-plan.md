@@ -286,7 +286,21 @@ data/reports/counterbook_reports/
 
 ## 推荐执行路线
 
+### 当前完成状态总览
+
+截至当前代码状态：
+
+- 阶段 1 反谱器基础版已完成：已有败局记录、关键白棋点扫描、候选生成、自对弈确认、triage 报告和 Anti-Book 沉淀流程。
+- 阶段 2 Trie 谱库已完成：`OpeningBook` 使用 Trie 节点，支持 JSONL 主谱、反谱、偏门谱导入。
+- 阶段 3 八方向对称归一已完成：谱库命中和 Anti-Book 深前缀封锁已接入对称等价局面。
+- 阶段 4 Anti-Book 文件化整合已完成：GUI 与本地桥接的开局谱、引擎 fallback、最终推荐都会经过 Anti-Book 拦截。
+- 阶段 5 执白偏门库已完成候选生成和晋级管线初版：`white_surprise_book.py` 已生成批量偏门候选，`promote_offbeat_book.py` 已能把符合条件的 safe 候选晋级到 `data/books/white_offbeat_book.jsonl`，并被 GUI 与本地桥接默认加载。
+
+仍未完全达成的是阶段 5 的覆盖率验收：文档目标是“常见黑棋前三手至少 3 条白棋可选偏门线”，当前 `white_offbeat_book.jsonl` 已晋级 2 条 verified 偏门线，所以后续只需要扩容和确认，不要重复实现偏门生成器。
+
 ### 阶段 1：巩固当前反谱器
+
+状态：已完成基础版，后续只需随新败局持续追加数据。
 
 目标：
 
@@ -302,6 +316,8 @@ data/reports/counterbook_reports/
 
 ### 阶段 2：实现 Trie 谱库
 
+状态：已完成。
+
 目标：
 
 - 替换手写 `OPENING_BOOK_REPLIES`。
@@ -316,6 +332,8 @@ data/reports/counterbook_reports/
 
 ### 阶段 3：实现对称归一
 
+状态：已完成。
+
 目标：
 
 - 同形局面旋转/镜像后仍能命中同一条谱。
@@ -326,6 +344,8 @@ data/reports/counterbook_reports/
 - 返回坐标能正确逆变换回真实棋盘。
 
 ### 阶段 4：实现 Anti-Book
+
+状态：已完成。
 
 目标：
 
@@ -338,6 +358,8 @@ data/reports/counterbook_reports/
 - 同前缀下优先返回已验证的 `F5`。
 
 ### 阶段 5：生成执白偏门库
+
+状态：已完成候选生成与晋级管线初版；覆盖率仍需扩容。
 
 目标：
 
@@ -375,17 +397,19 @@ data/reports/counterbook_reports/
 当前已完成：
 
 ```text
+反谱器基础版
 Trie 谱库 + 八方向对称归一 + Anti-Book 文件化整合
+执白偏门候选生成
 偏门库晋级管线初版
 ```
 
 下一步最优开发任务：
 
 ```text
-扩大执白偏门库：对更多 pending safe 分支做确认，晋级为 verified 白棋偏门谱
+偏门库扩容与覆盖率验收：从剩余 pending safe 分支里确认并晋级更多 verified 白棋偏门谱
 ```
 
-当前 `white_offbeat_book.jsonl` 已能被 GUI 和本地桥接默认加载。后续重点不是重新做谱库框架，而是继续扩充经过验毒和确认的低流行安全分支，让常见黑棋前三手下至少有 3 条可用偏门线。
+当前 `white_offbeat_book.jsonl` 已能被 GUI 和本地桥接默认加载，已有 2 条 verified 偏门线。后续重点不是重新做谱库框架，也不是重新做偏门候选生成器，而是继续扩充经过验毒和确认的低流行安全分支，让常见黑棋前三手下至少有 3 条可用偏门线。
 
 ## 参考
 
