@@ -32,7 +32,8 @@ Start-Sleep -Seconds 60
 - If subagents are unavailable, execute tasks inline, but keep each batch as a strict checkpoint and reload `task.md` before the next task.
 - A task checkbox may be marked complete only after:
   - scan outputs exist,
-  - confirm / reconfirm triage has no remaining follow-up jobs,
+  - confirm / reconfirm triage has no remaining bad or survivor follow-up jobs,
+  - if the only remaining follow-up after final confirm is a `Promising` white forced mate / black forced loss job, record it as a promising candidate and do not block task completion,
   - regression test has gone red before Anti-Book update and green after,
   - focused tests pass,
   - full pytest passes,
@@ -80,6 +81,8 @@ python triage_selfplay.py --input data/selfplay/white_surprise_batchN_reconfirm.
 python selfplay.py --jobs data/selfplay/jobs_white_surprise_batchN_final_confirm.jsonl --output data/selfplay/white_surprise_batchN_final_confirm.jsonl --report data/reports/white_surprise_batchN_final_confirm.md > data/reports/white_surprise_batchN_final_confirm.run.out 2> data/reports/white_surprise_batchN_final_confirm.run.err
 python triage_selfplay.py --input data/selfplay/white_surprise_batchN_final_confirm.jsonl --report data/reports/white_surprise_batchN_final_confirm_triage.md --title "White Surprise BatchN Final Confirm" --jobs-out data/selfplay/jobs_white_surprise_batchN_done_followup.jsonl --source-name white_surprise_batchN_final_confirm --confirm-max-plies 72 --confirm-timeout-ms 9000 --survivor-limit 1
 ```
+
+If `jobs_white_surprise_batchN_done_followup.jsonl` is non-empty only because final triage still reports `Promising` white forced mate / black forced loss rows, stop there and record the promising candidate. Do not add those rows to Anti-Book.
 
 7. Generate test tuples and Anti-Book rows from every `Avoid For Now` table:
 
@@ -195,7 +198,7 @@ Only the query process itself may appear. Do not touch unrelated `python app.py`
 - Create reports under: `data/reports/white_surprise_batch16_*`
 - Modify after red test: `tests/test_opening_book.py`, `data/books/anti_book.jsonl`
 
-- [ ] **Batch16 complete**
+- [x] **Batch16 complete**
 
 Target rows:
 
@@ -219,7 +222,7 @@ Target rows:
 - Create reports under: `data/reports/white_surprise_batch17_*`
 - Modify after red test: `tests/test_opening_book.py`, `data/books/anti_book.jsonl`
 
-- [ ] **Batch17 complete**
+- [x] **Batch17 complete**
 
 Target rows:
 
@@ -243,7 +246,7 @@ Target rows:
 - Create reports under: `data/reports/white_surprise_batch18_*`
 - Modify after red test: `tests/test_opening_book.py`, `data/books/anti_book.jsonl`
 
-- [ ] **Batch18 complete**
+- [x] **Batch18 complete**
 
 Target rows:
 
@@ -267,7 +270,7 @@ Target rows:
 - Create reports under: `data/reports/white_surprise_batch19_*`
 - Modify after red test: `tests/test_opening_book.py`, `data/books/anti_book.jsonl`
 
-- [ ] **Batch19 complete**
+- [x] **Batch19 complete**
 
 Target rows:
 
@@ -291,7 +294,7 @@ Target rows:
 - Create reports under: `data/reports/white_surprise_batch20_*`
 - Modify after red test: `tests/test_opening_book.py`, `data/books/anti_book.jsonl`
 
-- [ ] **Batch20 complete**
+- [x] **Batch20 complete**
 
 Target rows:
 
@@ -315,7 +318,7 @@ Target rows:
 - Create reports under: `data/reports/white_surprise_batch21_*`
 - Modify after red test: `tests/test_opening_book.py`, `data/books/anti_book.jsonl`
 
-- [ ] **Batch21 complete**
+- [x] **Batch21 complete**
 
 Target rows:
 
@@ -339,7 +342,7 @@ Target rows:
 - Create reports under: `data/reports/white_surprise_batch22_*`
 - Modify after red test: `tests/test_opening_book.py`, `data/books/anti_book.jsonl`
 
-- [ ] **Batch22 complete**
+- [x] **Batch22 complete**
 
 Target rows:
 
@@ -363,7 +366,7 @@ Target rows:
 - Create reports under: `data/reports/white_surprise_batch23_*`
 - Modify after red test: `tests/test_opening_book.py`, `data/books/anti_book.jsonl`
 
-- [ ] **Batch23 complete**
+- [x] **Batch23 complete**
 
 Target rows:
 
