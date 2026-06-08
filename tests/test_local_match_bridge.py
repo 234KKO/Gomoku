@@ -11,6 +11,7 @@ from wuziqi_detector.local_match_bridge import (
     decide_white_move,
     handle_white_move_payload,
     handle_match_event_payload,
+    load_default_book_entries,
     sequence_to_history,
 )
 from wuziqi_detector.opening_book import AntiBookEntry, BookEntry, code_to_move
@@ -223,6 +224,30 @@ def test_handle_match_event_payload_does_not_mine_after_black_move(tmp_path):
     assert result["move_count"] == 1
     assert result["mining"] is None
     assert calls == []
+
+
+def test_load_default_book_entries_includes_white_offbeat_book(tmp_path):
+    book_dir = tmp_path / "data" / "books"
+    book_dir.mkdir(parents=True)
+    for name in [
+        "main_book.jsonl",
+        "counter_book.jsonl",
+        "white_surprise_book_pending.jsonl",
+        "white_surprise_book_mined_pending.jsonl",
+        "anti_book.jsonl",
+    ]:
+        (book_dir / name).write_text("", encoding="utf-8")
+    (book_dir / "white_offbeat_book.jsonl").write_text(
+        '{"prefix":"h8","reply":"j9","color":"white","weight":180,"source":"white_offbeat:test","verified":true}\n',
+        encoding="utf-8",
+    )
+
+    entries, anti_entries = load_default_book_entries(tmp_path)
+
+    assert anti_entries == []
+    assert [(entry.sequence, entry.next, entry.source) for entry in entries] == [
+        ("h8", "j9", "white_offbeat:test")
+    ]
 
 
 def test_module_cli_help_invokes_arg_parser():

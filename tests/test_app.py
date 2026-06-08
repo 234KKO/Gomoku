@@ -545,6 +545,29 @@ def test_default_opening_book_loads_counter_book_with_higher_priority(tmp_path, 
     assert app_module._default_opening_book().find_move(board, WHITE, [(7, 7, BLACK)]) == (6, 8)
 
 
+def test_default_opening_book_loads_white_offbeat_book(tmp_path, monkeypatch):
+    main_path = tmp_path / "main_book.jsonl"
+    counter_path = tmp_path / "counter_book.jsonl"
+    offbeat_path = tmp_path / "white_offbeat_book.jsonl"
+    anti_path = tmp_path / "anti_book.jsonl"
+    main_path.write_text("", encoding="utf-8")
+    counter_path.write_text("", encoding="utf-8")
+    offbeat_path.write_text(
+        '{"prefix":"h8","reply":"j9","color":"white","weight":180,"source":"white_offbeat:test","verified":true}\n',
+        encoding="utf-8",
+    )
+    anti_path.write_text("", encoding="utf-8")
+    monkeypatch.setattr(app_module, "MAIN_BOOK_PATH", main_path)
+    monkeypatch.setattr(app_module, "COUNTER_BOOK_PATH", counter_path, raising=False)
+    monkeypatch.setattr(app_module, "WHITE_OFFBEAT_BOOK_PATH", offbeat_path, raising=False)
+    monkeypatch.setattr(app_module, "ANTI_BOOK_PATH", anti_path)
+    monkeypatch.setattr(app_module, "_OPENING_BOOK_CACHE", None)
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+
+    assert app_module._default_opening_book().find_move(board, WHITE, [(7, 7, BLACK)]) == code_to_move("j9")
+
+
 def test_compute_recommendation_rejects_engine_move_when_opponent_sees_forced_mate():
     class FakeEngine:
         def __init__(self):

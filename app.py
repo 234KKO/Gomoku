@@ -56,6 +56,7 @@ POISON_CHECK_RESERVE_MS = SELF_CHECK_TIMEOUT_MS + POISON_CHECK_TIMEOUT_MS * 2 + 
 BOOK_DIR = Path(__file__).resolve().parent / "data" / "books"
 MAIN_BOOK_PATH = BOOK_DIR / "main_book.jsonl"
 COUNTER_BOOK_PATH = BOOK_DIR / "counter_book.jsonl"
+WHITE_OFFBEAT_BOOK_PATH = BOOK_DIR / "white_offbeat_book.jsonl"
 ANTI_BOOK_PATH = BOOK_DIR / "anti_book.jsonl"
 _OPENING_BOOK_CACHE: OpeningBook | None = None
 
@@ -67,6 +68,7 @@ def _default_opening_book() -> OpeningBook:
             entries=[
                 *load_book_entries(MAIN_BOOK_PATH),
                 *load_counter_book_entries(COUNTER_BOOK_PATH),
+                *load_counter_book_entries(WHITE_OFFBEAT_BOOK_PATH),
             ],
             anti_entries=load_anti_book_entries(ANTI_BOOK_PATH),
         )

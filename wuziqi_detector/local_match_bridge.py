@@ -170,6 +170,7 @@ def load_default_book_entries(base_dir: str | Path = ".") -> tuple[list[BookEntr
     entries = [
         *load_book_entries(book_dir / "main_book.jsonl"),
         *load_counter_book_entries(book_dir / "counter_book.jsonl"),
+        *load_counter_book_entries(book_dir / "white_offbeat_book.jsonl"),
         *load_counter_book_entries(book_dir / "white_surprise_book_pending.jsonl"),
         *load_counter_book_entries(book_dir / "white_surprise_book_mined_pending.jsonl"),
     ]
