@@ -84,88 +84,21 @@ python triage_selfplay.py --input data/selfplay/white_surprise_batchN_final_conf
 
 If `jobs_white_surprise_batchN_done_followup.jsonl` is non-empty only because final triage still reports `Promising` white forced mate / black forced loss rows, stop there and record the promising candidate. Do not add those rows to Anti-Book.
 
-7. Generate test tuples and Anti-Book rows from every `Avoid For Now` table:
+7. `triage_selfplay.py` now automatically writes every `Avoid For Now` row to both:
+   - `data/books/white_offbeat_book_rejected.jsonl`
+   - `data/books/anti_book.jsonl`
 
-```powershell
-@'
-import json
-import re
-import sys
-from pathlib import Path
-
-batch = sys.argv[1]
-move_re = re.compile(r"[a-o](?:1[0-5]|[1-9])")
-stages = [
-    ("confirm", Path(f"data/reports/white_surprise_batch{batch}_confirm_triage.md")),
-    ("reconfirm", Path(f"data/reports/white_surprise_batch{batch}_reconfirm_triage.md")),
-    ("final_confirm", Path(f"data/reports/white_surprise_batch{batch}_final_confirm_triage.md")),
-]
-
-test_tuples = []
-anti_rows = []
-for stage, path in stages:
-    if not path.exists():
-        continue
-    source = f"white_surprise_batch{batch}_{stage}"
-    in_avoid = False
-    for line in path.read_text(encoding="utf-8").splitlines():
-        if line.strip() == "## Avoid For Now":
-            in_avoid = True
-            continue
-        if in_avoid and line.startswith("## "):
-            break
-        match = re.search(r"\| `([^`]+)` \| ([^|]+) \|", line)
-        if not match:
-            continue
-        full_sequence = match.group(1)
-        signal = match.group(2)
-        if full_sequence == "Prefix":
-            continue
-        moves = move_re.findall(full_sequence)
-        if len(moves) < 2:
-            continue
-        eval_match = re.search(r"`([^`]+)`", signal)
-        eval_text = eval_match.group(1) if eval_match else signal.strip()
-        if "white-to-move" in signal and eval_text.startswith("-M"):
-            reason = "white_surprise_confirm_white_forced_loss"
-            black_eval = f"white-to-move {eval_text}"
-        else:
-            reason = "white_surprise_confirm_black_forced_mate"
-            black_eval = eval_text
-        prefix = "".join(moves[:-1])
-        bad_move = moves[-1]
-        test_tuples.append((prefix, bad_move))
-        anti_rows.append({
-            "prefix": prefix,
-            "bad_move": bad_move,
-            "reason": reason,
-            "black_eval": black_eval,
-            "source": source,
-            "verification": str(path).replace("\\", "/"),
-        })
-
-print("TEST_TUPLES")
-for prefix, bad_move in test_tuples:
-    print(f'        ("{prefix}", "{bad_move}"),')
-print("ANTI_BOOK_ROWS")
-for row in anti_rows:
-    print(json.dumps(row, ensure_ascii=False, separators=(",", ":")))
-'@ | python - N
-```
+   Keep this default on for normal batch work. Use `--no-avoid-book-write` only for temporary experiments that must not touch book files.
 
 8. TDD update:
-   - Add the generated `TEST_TUPLES` lines to `tests/test_opening_book.py::test_real_anti_book_blocks_recent_white_surprise_avoid_moves`.
+   - If a batch adds new Avoid rows, add those `(prefix, bad_move)` pairs to `tests/test_opening_book.py::test_real_anti_book_blocks_recent_white_surprise_avoid_moves`.
    - Run:
 
 ```powershell
 python -m pytest tests/test_opening_book.py::test_real_anti_book_blocks_recent_white_surprise_avoid_moves -q
 ```
 
-Expected before Anti-Book update: failure on a new unblocked move.
-
-9. Append the generated `ANTI_BOOK_ROWS` lines to `data/books/anti_book.jsonl` only after the regression test fails for the new tuples.
-
-10. Re-run red-green and verification:
+9. Re-run verification:
 
 ```powershell
 python -m pytest tests/test_opening_book.py::test_real_anti_book_blocks_recent_white_surprise_avoid_moves -q

@@ -1,4 +1,6 @@
 import json
+import subprocess
+import sys
 
 from wuziqi_detector.selfplay_triage import (
     Signal,
@@ -7,6 +9,7 @@ from wuziqi_detector.selfplay_triage import (
     load_selfplay_rows,
     make_confirm_jobs,
     write_confirm_jobs,
+    write_avoid_book_entries,
 )
 
 
@@ -132,3 +135,118 @@ def test_load_rows_and_write_confirm_jobs_jsonl(tmp_path):
     assert rows[0]["initial_prefix"] == "good"
     assert written[0]["prefix"] == "good"
     assert written[0]["timeout_ms"] == 7000
+
+
+def test_write_avoid_book_entries_appends_rejected_and_anti_book_rows_without_duplicates(tmp_path):
+    rejected_path = tmp_path / "white_offbeat_book_rejected.jsonl"
+    anti_path = tmp_path / "anti_book.jsonl"
+    rows = [
+        _row("h8i9j10h10g11h11", "black", "+M55"),
+        _row("h8i9j10h10k7j8", "white", "-M60", stop_reason="forced_loss"),
+        _row("h8i9g7g9f10i10", "black", "-M64", stop_reason="forced_loss"),
+        _row("h8i9j10", "black", "+M31"),
+    ]
+
+    summary = write_avoid_book_entries(
+        rows,
+        rejected_path=rejected_path,
+        anti_book_path=anti_path,
+        source_name="white_offbeat_expand_confirm",
+        verification_path="data/reports/white_offbeat_expand_confirm_triage.md",
+    )
+    duplicate_summary = write_avoid_book_entries(
+        rows,
+        rejected_path=rejected_path,
+        anti_book_path=anti_path,
+        source_name="white_offbeat_expand_confirm",
+        verification_path="data/reports/white_offbeat_expand_confirm_triage.md",
+    )
+
+    rejected_rows = [json.loads(line) for line in rejected_path.read_text(encoding="utf-8").splitlines()]
+    anti_rows = [json.loads(line) for line in anti_path.read_text(encoding="utf-8").splitlines()]
+    assert summary.candidates == 2
+    assert summary.rejected_written == 2
+    assert summary.anti_book_written == 2
+    assert summary.skipped_invalid == 1
+    assert duplicate_summary.rejected_written == 0
+    assert duplicate_summary.anti_book_written == 0
+    assert rejected_rows == [
+        {
+            "prefix": "h8i9j10h10g11",
+            "reply": "h11",
+            "color": "white",
+            "reason": "confirm_black_forced_mate",
+            "signal": "black_to_move_+M55",
+            "verification": "data/reports/white_offbeat_expand_confirm_triage.md",
+            "source": "white_offbeat_expand_confirm",
+        },
+        {
+            "prefix": "h8i9j10h10k7",
+            "reply": "j8",
+            "color": "white",
+            "reason": "confirm_white_forced_loss",
+            "signal": "white_to_move_-M60",
+            "verification": "data/reports/white_offbeat_expand_confirm_triage.md",
+            "source": "white_offbeat_expand_confirm",
+        },
+    ]
+    assert anti_rows == [
+        {
+            "prefix": "h8i9j10h10g11",
+            "bad_move": "h11",
+            "reason": "triage_confirm_black_forced_mate",
+            "black_eval": "+M55",
+            "source": "white_offbeat_expand_confirm",
+            "verification": "data/reports/white_offbeat_expand_confirm_triage.md",
+        },
+        {
+            "prefix": "h8i9j10h10k7",
+            "bad_move": "j8",
+            "reason": "triage_confirm_white_forced_loss",
+            "black_eval": "white-to-move -M60",
+            "source": "white_offbeat_expand_confirm",
+            "verification": "data/reports/white_offbeat_expand_confirm_triage.md",
+        },
+    ]
+
+
+def test_triage_selfplay_cli_writes_avoid_rows_to_books(tmp_path):
+    input_path = tmp_path / "results.jsonl"
+    report_path = tmp_path / "triage.md"
+    rejected_path = tmp_path / "white_offbeat_book_rejected.jsonl"
+    anti_path = tmp_path / "anti_book.jsonl"
+    input_path.write_text(
+        json.dumps(_row("h8i9j10h10g11h11", "black", "+M55")) + "\n",
+        encoding="utf-8",
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "triage_selfplay.py",
+            "--input",
+            str(input_path),
+            "--report",
+            str(report_path),
+            "--title",
+            "CLI Avoid",
+            "--source-name",
+            "cli_avoid",
+            "--avoid-rejected-out",
+            str(rejected_path),
+            "--avoid-anti-book-out",
+            str(anti_path),
+        ],
+        check=True,
+        capture_output=True,
+        text=True,
+    )
+
+    rejected_rows = [json.loads(line) for line in rejected_path.read_text(encoding="utf-8").splitlines()]
+    anti_rows = [json.loads(line) for line in anti_path.read_text(encoding="utf-8").splitlines()]
+    assert "rejected_written=1" in result.stdout
+    assert "anti_book_written=1" in result.stdout
+    assert rejected_rows[0]["prefix"] == "h8i9j10h10g11"
+    assert rejected_rows[0]["reply"] == "h11"
+    assert anti_rows[0]["prefix"] == "h8i9j10h10g11"
+    assert anti_rows[0]["bad_move"] == "h11"

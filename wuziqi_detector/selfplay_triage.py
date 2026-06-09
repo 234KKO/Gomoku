@@ -41,8 +41,17 @@ class TriagedRow:
         return len(self.row.get("steps") or [])
 
 
+@dataclass(frozen=True)
+class AvoidBookWriteSummary:
+    candidates: int
+    rejected_written: int
+    anti_book_written: int
+    skipped_invalid: int
+
+
 GOOD_SIGNALS = {Signal.WHITE_FORCED_MATE, Signal.BLACK_FORCED_LOSS}
 BAD_SIGNALS = {Signal.WHITE_FORCED_LOSS, Signal.BLACK_FORCED_MATE}
+MOVE_RE = re.compile(r"[a-o](?:1[0-5]|[1-9])")
 
 
 def load_selfplay_rows(path: str | Path) -> list[dict]:
@@ -203,6 +212,60 @@ def write_confirm_jobs(path: str | Path, jobs: Iterable[dict]) -> None:
             file.write(json.dumps(job, ensure_ascii=False, separators=(",", ":")) + "\n")
 
 
+def write_avoid_book_entries(
+    rows: Iterable[dict],
+    rejected_path: str | Path,
+    anti_book_path: str | Path,
+    source_name: str,
+    verification_path: str | Path,
+) -> AvoidBookWriteSummary:
+    rejected_rows: list[dict] = []
+    anti_rows: list[dict] = []
+    skipped_invalid = 0
+
+    for item in (classify_selfplay_row(row) for row in rows):
+        if item.signal not in BAD_SIGNALS:
+            continue
+        prefix, bad_move = _split_last_move(item.prefix)
+        if prefix is None or bad_move is None:
+            skipped_invalid += 1
+            continue
+
+        reason = _avoid_reason(item.signal)
+        signal = _avoid_signal(item)
+        verification = str(verification_path).replace("\\", "/")
+        rejected_rows.append(
+            {
+                "prefix": prefix,
+                "reply": bad_move,
+                "color": "white",
+                "reason": reason,
+                "signal": signal,
+                "verification": verification,
+                "source": source_name,
+            }
+        )
+        anti_rows.append(
+            {
+                "prefix": prefix,
+                "bad_move": bad_move,
+                "reason": f"triage_{reason}",
+                "black_eval": _avoid_black_eval(item),
+                "source": source_name,
+                "verification": verification,
+            }
+        )
+
+    rejected_written = _append_jsonl_unique(rejected_path, rejected_rows, key_fields=("prefix", "reply", "color"))
+    anti_book_written = _append_jsonl_unique(anti_book_path, anti_rows, key_fields=("prefix", "bad_move"))
+    return AvoidBookWriteSummary(
+        candidates=len(rejected_rows),
+        rejected_written=rejected_written,
+        anti_book_written=anti_book_written,
+        skipped_invalid=skipped_invalid,
+    )
+
+
 def write_triage_report(path: str | Path, report: str) -> None:
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
@@ -213,6 +276,58 @@ def _signal_text(item: TriagedRow) -> str:
     color = item.last_color or "unknown"
     eval_text = item.last_eval or ""
     return f"{color}-to-move `{eval_text}`"
+
+
+def _split_last_move(sequence: str) -> tuple[str | None, str | None]:
+    moves = MOVE_RE.findall(sequence.strip().lower())
+    if len(moves) < 2 or len(moves) % 2 != 0 or "".join(moves) != sequence.strip().lower():
+        return None, None
+    return "".join(moves[:-1]), moves[-1]
+
+
+def _avoid_reason(signal: Signal) -> str:
+    if signal == Signal.WHITE_FORCED_LOSS:
+        return "confirm_white_forced_loss"
+    if signal == Signal.BLACK_FORCED_MATE:
+        return "confirm_black_forced_mate"
+    return "confirm_forced_loss"
+
+
+def _avoid_signal(item: TriagedRow) -> str:
+    color = (item.last_color or "unknown").replace("-", "_")
+    eval_text = (item.last_eval or "").replace(" ", "_")
+    return f"{color}_to_move_{eval_text}"
+
+
+def _avoid_black_eval(item: TriagedRow) -> str:
+    if item.signal == Signal.WHITE_FORCED_LOSS:
+        return f"{item.last_color}-to-move {item.last_eval}"
+    return item.last_eval
+
+
+def _append_jsonl_unique(path: str | Path, rows: Iterable[dict], key_fields: tuple[str, ...]) -> int:
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    existing_keys: set[tuple] = set()
+    if target.exists():
+        with target.open("r", encoding="utf-8") as file:
+            for line in file:
+                line = line.strip()
+                if not line or line.startswith("#"):
+                    continue
+                row = json.loads(line)
+                existing_keys.add(tuple(row.get(field) for field in key_fields))
+
+    written = 0
+    with target.open("a", encoding="utf-8", newline="\n") as file:
+        for row in rows:
+            key = tuple(row.get(field) for field in key_fields)
+            if key in existing_keys:
+                continue
+            file.write(json.dumps(row, ensure_ascii=False, separators=(",", ":")) + "\n")
+            existing_keys.add(key)
+            written += 1
+    return written
 
 
 def _confirm_prefix(signal: Signal) -> str:

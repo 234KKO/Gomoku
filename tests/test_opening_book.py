@@ -422,6 +422,9 @@ def test_real_anti_book_blocks_recent_white_surprise_avoid_moves():
         ("h8i9i8g8j7", "j8"),
         ("h8i9g7h9i8", "i7"),
         ("h8i9g7h9j9", "h6"),
+        ("h8i9j10h10g11", "h11"),
+        ("h8i9j10h10k7", "j8"),
+        ("h8i9j10h10k7", "i11"),
     ]
     anti_entries = load_anti_book_entries(Path("data/books/anti_book.jsonl"))
 

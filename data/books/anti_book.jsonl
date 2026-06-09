@@ -45,3 +45,6 @@
 {"prefix":"h8i9i8g8j7","bad_move":"j8","reason":"white_surprise_confirm_black_forced_mate","black_eval":"+M73","source":"white_surprise_batch19_reconfirm","verification":"data/reports/white_surprise_batch19_reconfirm_triage.md"}
 {"prefix":"h8i9g7h9i8","bad_move":"i7","reason":"white_surprise_confirm_white_forced_loss","black_eval":"white-to-move -M58","source":"white_surprise_batch22_confirm","verification":"data/reports/white_surprise_batch22_confirm_triage.md"}
 {"prefix":"h8i9g7h9j9","bad_move":"h6","reason":"white_surprise_confirm_black_forced_mate","black_eval":"+M43","source":"white_surprise_batch22_confirm","verification":"data/reports/white_surprise_batch22_confirm_triage.md"}
+{"prefix":"h8i9j10h10g11","bad_move":"h11","reason":"triage_confirm_black_forced_mate","black_eval":"+M55","source":"white_offbeat_expand_confirm","verification":"data/reports/white_offbeat_expand_confirm_triage.md"}
+{"prefix":"h8i9j10h10k7","bad_move":"j8","reason":"triage_confirm_white_forced_loss","black_eval":"white-to-move -M60","source":"white_offbeat_expand_reconfirm","verification":"data/reports/white_offbeat_expand_reconfirm_triage.md"}
+{"prefix":"h8i9j10h10k7","bad_move":"i11","reason":"triage_confirm_black_forced_mate","black_eval":"+M49","source":"white_offbeat_expand_final_confirm","verification":"data/reports/white_offbeat_expand_final_confirm_triage.md"}
