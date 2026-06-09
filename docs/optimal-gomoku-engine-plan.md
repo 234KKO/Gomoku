@@ -411,15 +411,16 @@ Trie 谱库 + 八方向对称归一 + Anti-Book 文件化整合
 偏门库晋级管线初版
 偏门库首轮覆盖率验收
 Avoid 自动沉淀到 rejected/Anti-Book
+实战闭环与命中统计首轮 20 局评测
 ```
 
 下一步最优开发任务：
 
 ```text
-实战闭环与命中统计：记录 GUI/本地桥接的谱库命中来源、Anti-Book 命中次数、偏门库命中次数和对局结果，再按真实失败点继续扩展 verified 覆盖
+按 match_eval_20 的真实脱谱失败点扩容 verified 覆盖：优先回扫 0 命中的 balanced/black_advantage 直指变体，在第 6/8/10/12 手白棋点生成候选、验毒、晋级，避免继续让白棋全靠 Rapfi 裸算。
 ```
 
-当前 `white_offbeat_book.jsonl` 已能被 GUI 和本地桥接默认加载，已有 3 条 verified 偏门线，已满足首轮“至少 3 条”的覆盖目标；确认失败分支也已能自动沉淀到 rejected/Anti-Book。后续重点不是重新做谱库框架，也不是重新做偏门候选生成器，而是把实际对局里的命中、脱谱、失败和胜负结果记录下来，判断哪些谱真的提升了表现，再继续扩充经过验毒和多轮确认的低流行安全分支。
+当前 `white_offbeat_book.jsonl` 已能被 GUI 和本地桥接默认加载，已有 3 条 verified 偏门线，已满足首轮“至少 3 条”的覆盖目标；确认失败分支也已能自动沉淀到 rejected/Anti-Book。首轮本地自动实战评测已完成：`data/selfplay/match_eval_20.jsonl` 和 `data/reports/match_eval_20.md` 记录了 20 个 balanced/black_advantage 开局局面的对局结果、白方决策来源、Anti-Book 拦截和脱谱 fallback。结果显示这 20 局当前谱库命中为 0、Anti-Book 拦截为 0、白方 188 次全部由 Rapfi fallback，说明这些直指变体尚未被主谱/反谱/偏门库覆盖；下一轮重点不是重新做谱库框架，也不是重新做偏门候选生成器，而是从这些真实脱谱失败点继续扩充经过验毒和多轮确认的低流行安全分支。
 
 ## 参考
 
