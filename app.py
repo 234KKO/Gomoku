@@ -53,6 +53,7 @@ MAX_EXPANDED_POISON_CHECK_CANDIDATES = 28
 MIN_POISON_CHECK_TIMEOUT_MS = 1000
 SELF_CHECK_TIMEOUT_MS = 7000
 POISON_CHECK_RESERVE_MS = SELF_CHECK_TIMEOUT_MS + POISON_CHECK_TIMEOUT_MS * 2 + 1000
+BOARD_CHANGE_CONFIRMATIONS_WHILE_THINKING = 2
 BOOK_DIR = Path(__file__).resolve().parent / "data" / "books"
 MAIN_BOOK_PATH = BOOK_DIR / "main_book.jsonl"
 COUNTER_BOOK_PATH = BOOK_DIR / "counter_book.jsonl"
@@ -389,6 +390,8 @@ class WuziqiDetectorApp(tk.Tk):
         self.recommendation_in_progress = False
         self.recommendation_request_id = 0
         self.pending_recommendation = None
+        self.unconfirmed_board_change = None
+        self.unconfirmed_board_change_count = 0
         self.recommendation_results = queue.Queue()
         self.candidate_moves: list[tuple[int, int]] = []
         self.engine_analysis: EngineAnalysis | None = None
@@ -768,6 +771,13 @@ class WuziqiDetectorApp(tk.Tk):
             change.diff.removed,
             own_color,
         )
+        if self._is_opponent_move_during_own_turn(change, own_color):
+            logger.info("ignored impossible opponent move while own turn move=%s", change.move)
+            self._clear_unconfirmed_board_change()
+            return
+        if not self._board_change_is_confirmed(change, board):
+            logger.info("waiting for board change confirmation kind=%s move=%s", change.kind, change.move)
+            return
         self.move_history = update_move_history(self.move_history, change, board)
         logger.info("move_history length=%s tail=%s", len(self.move_history), self.move_history[-8:])
 
@@ -793,6 +803,36 @@ class WuziqiDetectorApp(tk.Tk):
             self.recommendation_source = "等待对方落子"
 
         self.previous_board = board
+
+    def _is_opponent_move_during_own_turn(self, change, own_color) -> bool:
+        if change.kind != "normal_opponent_move" or self.previous_board is None:
+            return False
+        return self._is_own_turn(self.previous_board, own_color)
+
+    def _board_change_is_confirmed(self, change, board) -> bool:
+        if not self.recommendation_in_progress or change.kind == "no_change":
+            self._clear_unconfirmed_board_change()
+            return True
+        if change.kind not in {"own_move_confirmed", "undo_detected", "board_changed_many"}:
+            self._clear_unconfirmed_board_change()
+            return True
+
+        previous_candidate = self.__dict__.get("unconfirmed_board_change")
+        if previous_candidate is not None and np.array_equal(previous_candidate, board):
+            self.unconfirmed_board_change_count = self.__dict__.get("unconfirmed_board_change_count", 0) + 1
+        else:
+            self.unconfirmed_board_change = board.copy()
+            self.unconfirmed_board_change_count = 1
+
+        if self.unconfirmed_board_change_count < BOARD_CHANGE_CONFIRMATIONS_WHILE_THINKING:
+            return False
+
+        self._clear_unconfirmed_board_change()
+        return True
+
+    def _clear_unconfirmed_board_change(self):
+        self.unconfirmed_board_change = None
+        self.unconfirmed_board_change_count = 0
 
     def _start_recommendation(self, board, own_color, note, move_history=None):
         if self.recommendation_in_progress:

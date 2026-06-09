@@ -216,6 +216,84 @@ def test_update_recommendation_releases_pending_move_when_opponent_occupies_it()
     assert started[-1][1] == WHITE
 
 
+def test_update_recommendation_ignores_transient_board_change_while_thinking():
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    original_board = np.zeros((15, 15), dtype=np.uint8)
+    original_board[7, 7] = BLACK
+    app.previous_board = original_board.copy()
+    app.move_history = [(7, 7, BLACK)]
+    app.recommended_move = None
+    app.recommendation_in_progress = True
+    app.candidate_moves = []
+    app.engine_analysis = None
+    started = []
+    app._start_recommendation = lambda board, own_color, note, move_history: started.append(
+        (board.copy(), own_color, note, list(move_history))
+    )
+
+    noisy_stones = app.previous_board.copy()
+    noisy_stones[6, 8] = BLACK
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=noisy_stones,
+    )
+
+    app._update_recommendation(result)
+
+    assert started == []
+    assert np.array_equal(app.previous_board, original_board)
+    assert app.move_history == [(7, 7, BLACK)]
+
+
+def test_update_recommendation_accepts_repeated_board_change_while_thinking():
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    original_board = np.zeros((15, 15), dtype=np.uint8)
+    original_board[7, 7] = BLACK
+    original_board[6, 8] = WHITE
+    app.previous_board = original_board.copy()
+    app.move_history = [(7, 7, BLACK), (6, 8, WHITE)]
+    app.recommended_move = None
+    app.recommendation_in_progress = True
+    app.candidate_moves = []
+    app.engine_analysis = None
+    started = []
+    app._start_recommendation = lambda board, own_color, note, move_history: started.append(
+        (board.copy(), own_color, note, list(move_history))
+    )
+
+    changed_stones = original_board.copy()
+    changed_stones[6, 8] = EMPTY
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=changed_stones,
+    )
+
+    app._update_recommendation(result)
+    app._update_recommendation(result)
+
+    assert len(started) == 1
+    assert np.array_equal(app.previous_board, changed_stones)
+    assert app.move_history == [(7, 7, BLACK)]
+
+
 def test_auto_play_clicks_existing_recommendation_when_enabled_after_finish():
     class FakeVar:
         def get(self):
