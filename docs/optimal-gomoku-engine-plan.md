@@ -294,9 +294,9 @@ data/reports/counterbook_reports/
 - 阶段 2 Trie 谱库已完成：`OpeningBook` 使用 Trie 节点，支持 JSONL 主谱、反谱、偏门谱导入。
 - 阶段 3 八方向对称归一已完成：谱库命中和 Anti-Book 深前缀封锁已接入对称等价局面。
 - 阶段 4 Anti-Book 文件化整合已完成：GUI 与本地桥接的开局谱、引擎 fallback、最终推荐都会经过 Anti-Book 拦截。
-- 阶段 5 执白偏门库已完成候选生成、晋级管线和首轮覆盖率验收：`white_surprise_book.py` 已生成批量偏门候选，`promote_offbeat_book.py` 已能把符合条件的 safe 候选晋级到 `data/books/white_offbeat_book.jsonl`，并被 GUI 与本地桥接默认加载。
+- 阶段 5 执白偏门库已完成候选生成、晋级管线、首轮覆盖率验收，以及 Avoid 自动沉淀：`white_surprise_book.py` 已生成批量偏门候选，`promote_offbeat_book.py` 已能把符合条件的 safe 候选晋级到 `data/books/white_offbeat_book.jsonl`，并被 GUI 与本地桥接默认加载；`triage_selfplay.py` 会把确认失败的分支自动写入 rejected 和 Anti-Book。
 
-阶段 5 的首轮覆盖率验收已达成：文档目标是“常见黑棋前三手至少 3 条白棋可选偏门线”，当前 `white_offbeat_book.jsonl` 已保留 3 条 verified 偏门线。已确认失败的偏门线沉淀到 `data/books/white_offbeat_book_rejected.jsonl`，后续不要重复实现偏门生成器，而是继续做质量审计、拒绝列表自动沉淀和覆盖扩展。
+阶段 5 的首轮覆盖率验收已达成：文档目标是“常见黑棋前三手至少 3 条白棋可选偏门线”，当前 `white_offbeat_book.jsonl` 已保留 3 条 verified 偏门线。已确认失败的偏门线沉淀到 `data/books/white_offbeat_book_rejected.jsonl` 和 `data/books/anti_book.jsonl`，后续不要重复实现偏门生成器，而是继续做实战命中统计、质量审计和覆盖扩展。
 
 ### 阶段 1：巩固当前反谱器
 
@@ -359,7 +359,7 @@ data/reports/counterbook_reports/
 
 ### 阶段 5：生成执白偏门库
 
-状态：已完成候选生成、晋级管线初版和首轮覆盖率验收；后续转入质量审计与持续扩展。
+状态：已完成候选生成、晋级管线初版、首轮覆盖率验收和 Avoid 自动沉淀；后续转入实战闭环、质量审计与持续扩展。
 
 目标：
 
@@ -377,7 +377,7 @@ data/reports/counterbook_reports/
 - `h8i9h6i10h7 -> h9`，batch3 多轮确认保留，当前也在反谱库中以更高权重优先命中。
 - `h8i9g7g9f6 -> i10`，batch6 多轮确认保留，当前也在反谱库中以更高权重优先命中。
 
-已确认失败并排除的偏门线记录在 `data/books/white_offbeat_book_rejected.jsonl`，包括 batch1、batch4 旧线以及本轮 white-offbeat expand 确认失败的 3 条 target_long_star 分支。
+已确认失败并排除的偏门线记录在 `data/books/white_offbeat_book_rejected.jsonl`，包括 batch1、batch4 旧线以及本轮 white-offbeat expand 确认失败的 3 条 target_long_star 分支。后续 `triage_selfplay.py` 默认会把新的 `Avoid For Now` 行自动写入 rejected 和 Anti-Book。
 
 ## 胜率提升指标
 
@@ -410,15 +410,16 @@ Trie 谱库 + 八方向对称归一 + Anti-Book 文件化整合
 执白偏门候选生成
 偏门库晋级管线初版
 偏门库首轮覆盖率验收
+Avoid 自动沉淀到 rejected/Anti-Book
 ```
 
 下一步最优开发任务：
 
 ```text
-偏门库质量审计与拒绝列表自动沉淀：把后续确认失败的偏门候选自动写入 rejected/Anti-Book，并继续扩展 verified 覆盖
+实战闭环与命中统计：记录 GUI/本地桥接的谱库命中来源、Anti-Book 命中次数、偏门库命中次数和对局结果，再按真实失败点继续扩展 verified 覆盖
 ```
 
-当前 `white_offbeat_book.jsonl` 已能被 GUI 和本地桥接默认加载，已有 3 条 verified 偏门线，已满足首轮“至少 3 条”的覆盖目标。后续重点不是重新做谱库框架，也不是重新做偏门候选生成器，而是把确认失败的分支自动沉淀到 rejected/Anti-Book，避免 safe 但实战崩盘的分支回流，同时继续扩充经过验毒和多轮确认的低流行安全分支。
+当前 `white_offbeat_book.jsonl` 已能被 GUI 和本地桥接默认加载，已有 3 条 verified 偏门线，已满足首轮“至少 3 条”的覆盖目标；确认失败分支也已能自动沉淀到 rejected/Anti-Book。后续重点不是重新做谱库框架，也不是重新做偏门候选生成器，而是把实际对局里的命中、脱谱、失败和胜负结果记录下来，判断哪些谱真的提升了表现，再继续扩充经过验毒和多轮确认的低流行安全分支。
 
 ## 参考
 
