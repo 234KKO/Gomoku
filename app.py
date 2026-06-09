@@ -565,6 +565,9 @@ class WuziqiDetectorApp(tk.Tk):
 
     def detect_current_image(self):
         if self.image_bgr is None:
+            if self.tracked_region_rect is not None and self.tracked_region_logical_size is not None:
+                self.start_continuous_detection()
+                return
             messagebox.showinfo("还没有图片", "请先打开一张五子棋棋盘图片。")
             return
 

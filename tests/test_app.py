@@ -294,6 +294,35 @@ def test_update_recommendation_accepts_repeated_board_change_while_thinking():
     assert app.move_history == [(7, 7, BLACK)]
 
 
+def test_detect_current_image_restarts_saved_screen_region_after_stop(monkeypatch):
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.image_bgr = None
+    app.tracked_region_rect = (10, 20, 110, 120)
+    app.tracked_region_logical_size = (1920, 1080)
+    started = []
+    app.start_continuous_detection = lambda: started.append(True)
+    info_messages = []
+    monkeypatch.setattr(app_module.messagebox, "showinfo", lambda title, message: info_messages.append((title, message)))
+
+    app.detect_current_image()
+
+    assert started == [True]
+    assert info_messages == []
+
+
+def test_detect_current_image_without_image_or_region_shows_message(monkeypatch):
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.image_bgr = None
+    app.tracked_region_rect = None
+    app.tracked_region_logical_size = None
+    info_messages = []
+    monkeypatch.setattr(app_module.messagebox, "showinfo", lambda title, message: info_messages.append((title, message)))
+
+    app.detect_current_image()
+
+    assert info_messages == [("还没有图片", "请先打开一张五子棋棋盘图片。")]
+
+
 def test_auto_play_clicks_existing_recommendation_when_enabled_after_finish():
     class FakeVar:
         def get(self):
