@@ -20,6 +20,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--output", default="data/books/white_offbeat_book.jsonl")
     parser.add_argument("--anti-book", default="data/books/anti_book.jsonl")
+    parser.add_argument(
+        "--rejected",
+        action="append",
+        default=["data/books/white_offbeat_book_rejected.jsonl"],
+        help="Rejected offbeat candidate JSONL file. Can be repeated.",
+    )
     parser.add_argument("--max-popularity", type=int, default=1)
     parser.add_argument("--max-eval-gap", type=int, default=80)
     parser.add_argument("--min-final-score", type=int, default=0)
@@ -34,6 +40,7 @@ def main(argv: list[str] | None = None) -> int:
         pending_paths,
         args.output,
         anti_entries=load_anti_book_entries(args.anti_book),
+        rejected_paths=args.rejected,
         max_popularity=args.max_popularity,
         max_eval_gap=args.max_eval_gap,
         min_final_score=args.min_final_score,
@@ -42,7 +49,8 @@ def main(argv: list[str] | None = None) -> int:
     print(
         "Promoted {promoted} offbeat rows to {output} "
         "(seen={seen}, existing={existing}, skipped_existing={skipped_existing}, "
-        "skipped_anti_book={skipped_anti_book}, skipped_filter={skipped_filter})".format(
+        "skipped_rejected={skipped_rejected}, skipped_anti_book={skipped_anti_book}, "
+        "skipped_filter={skipped_filter}, removed_rejected={removed_rejected})".format(
             output=args.output,
             **summary.__dict__,
         )

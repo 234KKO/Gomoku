@@ -1,0 +1,6 @@
+# Confirmed failed white-offbeat candidates. These are kept out of promotion even if their pending scan looked safe.
+{"prefix":"h8h9h6i10g9","reply":"g10","color":"white","reason":"confirm_white_forced_loss","signal":"white_to_move_-M50","verification":"data/reports/white_surprise_batch1_reconfirm_triage.md","source":"white_surprise_batch1_reconfirm"}
+{"prefix":"h8i9h6i10h9","reply":"h10","color":"white","reason":"confirm_black_forced_mate","signal":"black_to_move_+M41","verification":"data/reports/white_surprise_batch4_confirm_triage.md","source":"white_surprise_batch4_confirm"}
+{"prefix":"h8i9j10h10g11","reply":"h11","color":"white","reason":"confirm_black_forced_mate","signal":"black_to_move_+M55","verification":"data/reports/white_offbeat_expand_confirm_triage.md","source":"white_offbeat_expand_confirm"}
+{"prefix":"h8i9j10h10k7","reply":"j8","color":"white","reason":"confirm_white_forced_loss","signal":"white_to_move_-M60","verification":"data/reports/white_offbeat_expand_reconfirm_triage.md","source":"white_offbeat_expand_reconfirm"}
+{"prefix":"h8i9j10h10k7","reply":"i11","color":"white","reason":"confirm_black_forced_mate","signal":"black_to_move_+M49","verification":"data/reports/white_offbeat_expand_final_confirm_triage.md","source":"white_offbeat_expand_final_confirm"}

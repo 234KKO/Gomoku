@@ -16,29 +16,36 @@ class OffbeatPromotionSummary:
     existing: int
     promoted: int
     skipped_existing: int
+    skipped_rejected: int
     skipped_anti_book: int
     skipped_filter: int
+    removed_rejected: int
 
 
 def promote_white_offbeat_book(
     pending_paths: Iterable[str | Path],
     output_path: str | Path,
     anti_entries: Iterable[AntiBookEntry] = (),
+    rejected_paths: Iterable[str | Path] = (),
     max_popularity: int = 1,
     max_eval_gap: int = 80,
     min_final_score: int = 0,
     promotion_weight: int = 180,
 ) -> OffbeatPromotionSummary:
     output = Path(output_path)
-    existing_rows = _load_jsonl_rows(output)
+    rejected_keys = _load_rejected_keys(rejected_paths)
+    loaded_existing_rows = _load_jsonl_rows(output)
+    existing_rows = [row for row in loaded_existing_rows if _row_key(row) not in rejected_keys]
     existing_keys = {_row_key(row) for row in existing_rows}
     anti_book = OpeningBook(anti_entries=anti_entries)
 
     seen = 0
     promoted_rows: list[dict] = []
     skipped_existing = 0
+    skipped_rejected = 0
     skipped_anti_book = 0
     skipped_filter = 0
+    removed_rejected = len(loaded_existing_rows) - len(existing_rows)
 
     for pending_path in [Path(path) for path in pending_paths]:
         for row in _load_jsonl_rows(pending_path):
@@ -47,6 +54,9 @@ def promote_white_offbeat_book(
                 skipped_filter += 1
                 continue
             key = _row_key(row)
+            if key in rejected_keys:
+                skipped_rejected += 1
+                continue
             if key in existing_keys:
                 skipped_existing += 1
                 continue
@@ -65,8 +75,10 @@ def promote_white_offbeat_book(
         existing=len(existing_rows),
         promoted=len(promoted_rows),
         skipped_existing=skipped_existing,
+        skipped_rejected=skipped_rejected,
         skipped_anti_book=skipped_anti_book,
         skipped_filter=skipped_filter,
+        removed_rejected=removed_rejected,
     )
 
 
@@ -88,6 +100,15 @@ def _write_jsonl_rows(path: Path, rows: list[dict]) -> None:
     path.write_text(text, encoding="utf-8")
 
 
+def _load_rejected_keys(paths: Iterable[str | Path]) -> set[tuple[str, str]]:
+    rejected: set[tuple[str, str]] = set()
+    for path in [Path(path) for path in paths]:
+        for row in _load_jsonl_rows(path):
+            if str(row.get("color", "white")).lower() == "white":
+                rejected.add(_row_key(row))
+    return rejected
+
+
 def _is_promotable(row: dict, max_popularity: int, max_eval_gap: int, min_final_score: int) -> bool:
     if str(row.get("color", "white")).lower() != "white":
         return False
@@ -102,7 +123,7 @@ def _is_promotable(row: dict, max_popularity: int, max_eval_gap: int, min_final_
     if _int_value(row.get("final_score"), default=min_final_score - 1) < min_final_score:
         return False
     black_eval = str(row.get("black_eval", "")).strip()
-    if black_eval.startswith("+M") or black_eval.startswith("-M"):
+    if black_eval.upper().startswith("+M"):
         return False
     return "prefix" in row and "reply" in row
 
