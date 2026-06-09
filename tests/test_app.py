@@ -323,6 +323,42 @@ def test_detect_current_image_without_image_or_region_shows_message(monkeypatch)
     assert info_messages == [("还没有图片", "请先打开一张五子棋棋盘图片。")]
 
 
+def test_update_recommendation_restarts_thinking_for_own_turn_after_resume_no_change():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    board[6, 8] = WHITE
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK), (6, 8, WHITE)]
+    app.recommended_move = None
+    app.recommendation_in_progress = False
+    app.candidate_moves = []
+    app.engine_analysis = None
+    started = []
+    app._start_recommendation = lambda next_board, own_color, note, move_history: started.append(
+        (next_board.copy(), own_color, note, list(move_history))
+    )
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=board.copy(),
+    )
+
+    app._update_recommendation(result)
+
+    assert len(started) == 1
+    assert started[0][1] == BLACK
+    assert "当前轮到我方" in started[0][2]
+
+
 def test_auto_play_clicks_existing_recommendation_when_enabled_after_finish():
     class FakeVar:
         def get(self):

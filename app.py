@@ -803,7 +803,11 @@ class WuziqiDetectorApp(tk.Tk):
             self.engine_analysis = None
             self.auto_play_pending_move = None
         elif change.kind == "no_change" and self.recommended_move is None and not self.recommendation_in_progress:
-            self.recommendation_source = "等待对方落子"
+            if self._is_own_turn(board, own_color):
+                self.recommendation_note = "当前轮到我方，重新开始思考"
+                self._start_recommendation(board, own_color, self.recommendation_note, self.move_history)
+            else:
+                self.recommendation_source = "等待对方落子"
 
         self.previous_board = board
 
