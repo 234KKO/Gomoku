@@ -53,7 +53,6 @@ MAX_EXPANDED_POISON_CHECK_CANDIDATES = 28
 MIN_POISON_CHECK_TIMEOUT_MS = 1000
 SELF_CHECK_TIMEOUT_MS = 7000
 POISON_CHECK_RESERVE_MS = SELF_CHECK_TIMEOUT_MS + POISON_CHECK_TIMEOUT_MS * 2 + 1000
-BOARD_CHANGE_CONFIRMATIONS_WHILE_THINKING = 2
 BOOK_DIR = Path(__file__).resolve().parent / "data" / "books"
 MAIN_BOOK_PATH = BOOK_DIR / "main_book.jsonl"
 COUNTER_BOOK_PATH = BOOK_DIR / "counter_book.jsonl"
@@ -372,6 +371,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.image_bgr = None
         self.result_image_bgr = None
         self.last_detection_result = None
+        self.last_state_detection_result = None
         self.preview_ref = None
         self.last_selection_screen_size = None
         self.tracked_region_rect = None
@@ -390,8 +390,6 @@ class WuziqiDetectorApp(tk.Tk):
         self.recommendation_in_progress = False
         self.recommendation_request_id = 0
         self.pending_recommendation = None
-        self.unconfirmed_board_change = None
-        self.unconfirmed_board_change_count = 0
         self.recommendation_results = queue.Queue()
         self.candidate_moves: list[tuple[int, int]] = []
         self.engine_analysis: EngineAnalysis | None = None
@@ -556,6 +554,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.result_image_bgr = None
         self.engine_analysis = None
         self.last_capture_scaled_rect = None
+        self.last_state_detection_result = None
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
         self.move_history = []
@@ -592,7 +591,10 @@ class WuziqiDetectorApp(tk.Tk):
                 len(result.horizontal_lines),
                 len(result.vertical_lines),
             )
-            self._update_recommendation(result)
+            if self.recommendation_in_progress:
+                logger.info("detection observed while thinking; board state update skipped")
+            else:
+                self._update_recommendation(result)
             self.result_image_bgr = draw_detection(self.image_bgr, result, self.recommended_move, self.candidate_moves)
 
             if result.found:
@@ -644,6 +646,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.candidate_moves = []
         self.engine_analysis = None
         self.last_capture_scaled_rect = None
+        self.last_state_detection_result = None
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
         self.status_var.set("请在屏幕上拖拽框选五子棋棋盘区域。")
@@ -750,7 +753,11 @@ class WuziqiDetectorApp(tk.Tk):
     def _update_recommendation(self, result):
         if not result.found or result.stones is None:
             return
+        if self.recommendation_in_progress:
+            logger.info("board state update ignored while recommendation is running")
+            return
 
+        self.last_state_detection_result = result
         board = result.stones.copy()
         own_color = self._own_color()
         if self.auto_play_pending_move is not None and board[self.auto_play_pending_move] == own_color:
@@ -776,10 +783,6 @@ class WuziqiDetectorApp(tk.Tk):
         )
         if self._is_opponent_move_during_own_turn(change, own_color):
             logger.info("ignored impossible opponent move while own turn move=%s", change.move)
-            self._clear_unconfirmed_board_change()
-            return
-        if not self._board_change_is_confirmed(change, board):
-            logger.info("waiting for board change confirmation kind=%s move=%s", change.kind, change.move)
             return
         self.move_history = update_move_history(self.move_history, change, board)
         logger.info("move_history length=%s tail=%s", len(self.move_history), self.move_history[-8:])
@@ -815,31 +818,6 @@ class WuziqiDetectorApp(tk.Tk):
         if change.kind != "normal_opponent_move" or self.previous_board is None:
             return False
         return self._is_own_turn(self.previous_board, own_color)
-
-    def _board_change_is_confirmed(self, change, board) -> bool:
-        if not self.recommendation_in_progress or change.kind == "no_change":
-            self._clear_unconfirmed_board_change()
-            return True
-        if change.kind not in {"own_move_confirmed", "undo_detected", "board_changed_many"}:
-            self._clear_unconfirmed_board_change()
-            return True
-
-        previous_candidate = self.__dict__.get("unconfirmed_board_change")
-        if previous_candidate is not None and np.array_equal(previous_candidate, board):
-            self.unconfirmed_board_change_count = self.__dict__.get("unconfirmed_board_change_count", 0) + 1
-        else:
-            self.unconfirmed_board_change = board.copy()
-            self.unconfirmed_board_change_count = 1
-
-        if self.unconfirmed_board_change_count < BOARD_CHANGE_CONFIRMATIONS_WHILE_THINKING:
-            return False
-
-        self._clear_unconfirmed_board_change()
-        return True
-
-    def _clear_unconfirmed_board_change(self):
-        self.unconfirmed_board_change = None
-        self.unconfirmed_board_change_count = 0
 
     def _start_recommendation(self, board, own_color, note, move_history=None):
         if self.recommendation_in_progress:
@@ -1371,7 +1349,8 @@ class WuziqiDetectorApp(tk.Tk):
         move = result.get("move")
         if move is None:
             return
-        board = getattr(self.last_detection_result, "stones", None)
+        detection_result = self.__dict__.get("last_state_detection_result") or self.last_detection_result
+        board = getattr(detection_result, "stones", None)
         if board is not None:
             if not self._is_own_turn(board, self._own_color()):
                 logger.info("auto play skipped because it is not own turn")
@@ -1384,7 +1363,7 @@ class WuziqiDetectorApp(tk.Tk):
             logger.info("auto play skipped because continuous detection is not running")
             return
 
-        point = screen_point_for_board_move(self.last_detection_result, move, self.last_capture_scaled_rect)
+        point = screen_point_for_board_move(detection_result, move, self.last_capture_scaled_rect)
         if point is None:
             logger.info("auto play skipped because screen point is unavailable move=%s", move)
             return
@@ -1546,6 +1525,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.recommendation_note = "切换我方颜色后等待重新检测"
         self.candidate_moves = []
         self.engine_analysis = None
+        self.last_state_detection_result = None
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
         logger.info("own color changed own_color=%s", self._own_color())

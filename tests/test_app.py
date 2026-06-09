@@ -124,6 +124,62 @@ def test_auto_play_clicks_once_for_finished_recommendation():
     assert app.auto_played_request_id == 12
 
 
+def test_auto_play_uses_state_detection_snapshot_instead_of_observed_noise():
+    class FakeVar:
+        def get(self):
+            return True
+
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    class FakeStatus:
+        def __init__(self):
+            self.messages = []
+
+        def get(self):
+            return self.messages[-1] if self.messages else ""
+
+        def set(self, value):
+            self.messages.append(value)
+
+    stable_intersections = np.zeros((15, 15, 2), dtype=np.float32)
+    stable_intersections[7, 7] = [20, 30]
+    noisy_intersections = np.zeros((15, 15, 2), dtype=np.float32)
+    noisy_intersections[7, 7] = [90, 110]
+    stones = np.zeros((15, 15), dtype=np.uint8)
+    stones[7, 8] = BLACK
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.auto_play_enabled_var = FakeVar()
+    app.own_color_var = FakeColorVar()
+    app.auto_played_request_id = None
+    app.auto_play_pending_move = None
+    app.continuous_after_id = object()
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    app.last_state_detection_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=stable_intersections,
+        stones=stones,
+    )
+    app.last_detection_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=noisy_intersections,
+        stones=stones.copy(),
+    )
+    app.status_var = FakeStatus()
+    app._schedule_fast_redetect = lambda: None
+    clicks = []
+    app._click_screen_point = lambda point: clicks.append(point)
+
+    app._maybe_auto_play_recommendation({"request_id": 12, "move": (7, 7)})
+
+    assert clicks == [(120, 230)]
+
+
 def test_auto_play_skips_when_it_is_not_own_turn():
     class FakeVar:
         def get(self):
@@ -254,7 +310,7 @@ def test_update_recommendation_ignores_transient_board_change_while_thinking():
     assert app.move_history == [(7, 7, BLACK)]
 
 
-def test_update_recommendation_accepts_repeated_board_change_while_thinking():
+def test_update_recommendation_holds_repeated_board_change_while_thinking():
     class FakeColorVar:
         def get(self):
             return "white"
@@ -289,9 +345,52 @@ def test_update_recommendation_accepts_repeated_board_change_while_thinking():
     app._update_recommendation(result)
     app._update_recommendation(result)
 
-    assert len(started) == 1
-    assert np.array_equal(app.previous_board, changed_stones)
-    assert app.move_history == [(7, 7, BLACK)]
+    assert started == []
+    assert np.array_equal(app.previous_board, original_board)
+    assert app.move_history == [(7, 7, BLACK), (6, 8, WHITE)]
+
+
+def test_detect_loaded_image_observes_but_does_not_update_board_while_thinking(monkeypatch):
+    class FakeVar:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.image_bgr = np.zeros((30, 30, 3), dtype=np.uint8)
+    app.recommendation_in_progress = True
+    app.recommended_move = (7, 7)
+    app.recommendation_note = "thinking"
+    app.recommendation_source = "thinking"
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.own_color_var = FakeVar("white")
+    app.thread_count_var = FakeVar("1")
+    app.hash_mb_var = FakeVar("128")
+    app.candidate_range_var = FakeVar("平衡")
+    app.status_var = type("Status", (), {"set": lambda self, value: None})()
+    app.update_idletasks = lambda: None
+    app.refresh_preview = lambda: None
+    app._set_busy = lambda busy: None
+    lines = [float(2 + index * 2) for index in range(15)]
+    intersections = np.array([[[x, y] for x in lines] for y in lines], dtype=np.float32)
+    observed = BoardDetectionResult(
+        found=True,
+        horizontal_lines=lines,
+        vertical_lines=lines,
+        intersections=intersections,
+        stones=np.zeros((15, 15), dtype=np.uint8),
+    )
+    monkeypatch.setattr(app_module, "detect_board", lambda image: observed)
+    updates = []
+    app._update_recommendation = lambda result: updates.append(result)
+
+    app._detect_loaded_image(show_busy=False)
+
+    assert app.last_detection_result is observed
+    assert updates == []
 
 
 def test_detect_current_image_restarts_saved_screen_region_after_stop(monkeypatch):
