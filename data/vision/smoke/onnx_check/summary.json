@@ -1,0 +1,11 @@
+{
+  "found": true,
+  "source": "onnx_patch",
+  "frame_id": 1,
+  "black_count": 0,
+  "white_count": 0,
+  "unknown_count": 225,
+  "confidence_min": 0.43316125869750977,
+  "confidence_mean": 0.5501191020011902,
+  "confidence_max": 0.561864972114563
+}

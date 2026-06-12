@@ -12,7 +12,9 @@ import cv2
 import numpy as np
 from PIL import Image, ImageGrab, ImageTk
 
-from wuziqi_detector import detect_board, draw_detection
+from wuziqi_detector import BoardDetectionResult, UNKNOWN_STONE, detect_board, draw_detection, sample_board_state
+from wuziqi_detector.board_render import compose_detection_with_trusted_board
+from wuziqi_detector.board_tracker import BoardTracker
 from wuziqi_detector.engine import (
     CANDIDATE_RANGES,
     ENGINE_THINK_TIMEOUT_MS,
@@ -42,6 +44,8 @@ from wuziqi_detector.opening_book import (
     load_counter_book_entries,
 )
 from wuziqi_detector.screen_capture import crop_scaled_region, normalize_rect, pil_image_to_bgr, scale_rect
+from wuziqi_detector.vision import VisionEngine
+from wuziqi_detector.vision.manual_quad import save_board_quad
 
 
 logger = logging.getLogger(__name__)
@@ -53,7 +57,10 @@ MAX_EXPANDED_POISON_CHECK_CANDIDATES = 28
 MIN_POISON_CHECK_TIMEOUT_MS = 1000
 SELF_CHECK_TIMEOUT_MS = 7000
 POISON_CHECK_RESERVE_MS = SELF_CHECK_TIMEOUT_MS + POISON_CHECK_TIMEOUT_MS * 2 + 1000
+STABLE_THINKING_CHANGE_FRAMES = 2
+LEGAL_MOVE_NEIGHBOR_RADIUS = 4
 BOOK_DIR = Path(__file__).resolve().parent / "data" / "books"
+BOARD_QUAD_PATH = Path(__file__).resolve().parent / "data" / "vision" / "board_quad.json"
 MAIN_BOOK_PATH = BOOK_DIR / "main_book.jsonl"
 COUNTER_BOOK_PATH = BOOK_DIR / "counter_book.jsonl"
 WHITE_OFFBEAT_BOOK_PATH = BOOK_DIR / "white_offbeat_book.jsonl"
@@ -361,6 +368,81 @@ class ScreenSelectionOverlay(tk.Toplevel):
             self.parent.after(120, lambda: self.on_selected(rect))
 
 
+class BoardQuadCalibrationOverlay(tk.Toplevel):
+    def __init__(self, parent, on_selected):
+        super().__init__(parent)
+        self.parent = parent
+        self.on_selected = on_selected
+        self.points: list[tuple[int, int]] = []
+        self.marker_ids: list[int] = []
+        self.line_ids: list[int] = []
+
+        self.attributes("-fullscreen", True)
+        self.attributes("-topmost", True)
+        self.attributes("-alpha", 0.32)
+        self.configure(cursor="crosshair", bg="black")
+
+        self.canvas = tk.Canvas(self, bg="black", highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True)
+        self.prompt_id = self.canvas.create_text(
+            self.winfo_screenwidth() // 2,
+            40,
+            text="依次点击棋盘四角，按 Esc 取消",
+            fill="white",
+            font=("Microsoft YaHei UI", 18, "bold"),
+        )
+
+        self.bind("<Escape>", lambda _event: self.destroy())
+        self.canvas.bind("<Button-1>", self._on_click)
+        self.focus_force()
+
+    def _on_click(self, event):
+        if len(self.points) >= 4:
+            return
+        screen_point = (int(event.x_root), int(event.y_root))
+        self.points.append(screen_point)
+
+        radius = 6
+        marker_id = self.canvas.create_oval(
+            event.x - radius,
+            event.y - radius,
+            event.x + radius,
+            event.y + radius,
+            outline="#32d583",
+            fill="#32d583",
+            width=2,
+        )
+        self.marker_ids.append(marker_id)
+        self.canvas.create_text(
+            event.x + 14,
+            event.y - 14,
+            text=str(len(self.points)),
+            fill="white",
+            font=("Microsoft YaHei UI", 12, "bold"),
+        )
+
+        if len(self.points) > 1:
+            previous_x = self.points[-2][0] - self.winfo_rootx()
+            previous_y = self.points[-2][1] - self.winfo_rooty()
+            line_id = self.canvas.create_line(
+                previous_x,
+                previous_y,
+                event.x,
+                event.y,
+                fill="#32d583",
+                width=3,
+            )
+            self.line_ids.append(line_id)
+
+        remaining = 4 - len(self.points)
+        if remaining:
+            self.canvas.itemconfigure(self.prompt_id, text=f"继续点击剩余 {remaining} 个角，按 Esc 取消")
+            return
+
+        self.destroy()
+        self.parent.after(120, lambda: self.on_selected(list(self.points)))
+
+
 class WuziqiDetectorApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -372,6 +454,9 @@ class WuziqiDetectorApp(tk.Tk):
         self.result_image_bgr = None
         self.last_detection_result = None
         self.last_state_detection_result = None
+        self.locked_board_detection = None
+        self.board_tracker = BoardTracker()
+        self.vision_engine = VisionEngine()
         self.preview_ref = None
         self.last_selection_screen_size = None
         self.tracked_region_rect = None
@@ -390,6 +475,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.recommendation_in_progress = False
         self.recommendation_request_id = 0
         self.pending_recommendation = None
+        self.thinking_board_change_candidate = None
         self.recommendation_results = queue.Queue()
         self.candidate_moves: list[tuple[int, int]] = []
         self.engine_analysis: EngineAnalysis | None = None
@@ -427,13 +513,15 @@ class WuziqiDetectorApp(tk.Tk):
         self.open_button.grid(row=1, column=0, sticky="ew", pady=4)
         self.select_button = ttk.Button(sidebar, text="框选屏幕区域", command=self.select_screen_region)
         self.select_button.grid(row=2, column=0, sticky="ew", pady=4)
+        self.calibrate_quad_button = ttk.Button(sidebar, text="标定棋盘四角", command=self.start_board_quad_calibration)
+        self.calibrate_quad_button.grid(row=3, column=0, sticky="ew", pady=4)
         self.detect_button = ttk.Button(sidebar, text="开始检测", command=self.detect_current_image)
-        self.detect_button.grid(row=3, column=0, sticky="ew", pady=4)
+        self.detect_button.grid(row=4, column=0, sticky="ew", pady=4)
         self.stop_button = ttk.Button(sidebar, text="停止持续检测", command=self.stop_continuous_detection, state="disabled")
-        self.stop_button.grid(row=4, column=0, sticky="ew", pady=4)
+        self.stop_button.grid(row=5, column=0, sticky="ew", pady=4)
         self.engine_button = ttk.Button(sidebar, text="选择引擎", command=self.choose_engine)
-        self.engine_button.grid(row=5, column=0, sticky="ew", pady=4)
-        ttk.Label(sidebar, text="我方颜色").grid(row=6, column=0, sticky="w", pady=(12, 2))
+        self.engine_button.grid(row=6, column=0, sticky="ew", pady=4)
+        ttk.Label(sidebar, text="我方颜色").grid(row=7, column=0, sticky="w", pady=(12, 2))
         self.color_box = ttk.Combobox(
             sidebar,
             textvariable=self.own_color_var,
@@ -441,11 +529,11 @@ class WuziqiDetectorApp(tk.Tk):
             state="readonly",
             width=12,
         )
-        self.color_box.grid(row=7, column=0, sticky="ew", pady=4)
+        self.color_box.grid(row=8, column=0, sticky="ew", pady=4)
         self.color_box.bind("<<ComboboxSelected>>", lambda _event: self.on_color_changed())
 
         settings_frame = ttk.LabelFrame(sidebar, text="思考设置", padding=(10, 8))
-        settings_frame.grid(row=8, column=0, sticky="ew", pady=(10, 4))
+        settings_frame.grid(row=9, column=0, sticky="ew", pady=(10, 4))
         settings_frame.columnconfigure(1, weight=1)
 
         ttk.Label(settings_frame, text="线程数").grid(row=0, column=0, sticky="w", pady=3)
@@ -501,15 +589,15 @@ class WuziqiDetectorApp(tk.Tk):
             text="显示检测叠加结果",
             variable=self.show_result,
             command=self.refresh_preview,
-        ).grid(row=9, column=0, sticky="w", pady=(14, 4))
+        ).grid(row=10, column=0, sticky="w", pady=(14, 4))
         ttk.Checkbutton(
             sidebar,
             text="自动落子（需先框选）",
             variable=self.auto_play_enabled_var,
             command=self.on_auto_play_changed,
-        ).grid(row=10, column=0, sticky="w", pady=4)
+        ).grid(row=11, column=0, sticky="w", pady=4)
 
-        ttk.Separator(sidebar).grid(row=11, column=0, sticky="ew", pady=14)
+        ttk.Separator(sidebar).grid(row=12, column=0, sticky="ew", pady=14)
 
         notes = (
             "算法流程：\n"
@@ -519,10 +607,10 @@ class WuziqiDetectorApp(tk.Tk):
             "4. 横纵线聚类成 15x15\n"
             "5. 计算交点并绘制结果"
         )
-        ttk.Label(sidebar, text=notes, justify="left", wraplength=220).grid(row=12, column=0, sticky="w")
+        ttk.Label(sidebar, text=notes, justify="left", wraplength=220).grid(row=13, column=0, sticky="w")
 
-        ttk.Separator(sidebar).grid(row=13, column=0, sticky="ew", pady=14)
-        ttk.Label(sidebar, textvariable=self.status_var, justify="left", wraplength=230).grid(row=14, column=0, sticky="w")
+        ttk.Separator(sidebar).grid(row=14, column=0, sticky="ew", pady=14)
+        ttk.Label(sidebar, textvariable=self.status_var, justify="left", wraplength=230).grid(row=15, column=0, sticky="w")
 
         preview_frame = ttk.Frame(self, padding=(0, 18, 18, 18))
         preview_frame.grid(row=0, column=1, sticky="nsew")
@@ -555,8 +643,11 @@ class WuziqiDetectorApp(tk.Tk):
         self.engine_analysis = None
         self.last_capture_scaled_rect = None
         self.last_state_detection_result = None
+        self.locked_board_detection = None
+        self._reset_board_tracker()
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
+        self.thinking_board_change_candidate = None
         self.move_history = []
         logger.info("opened image path=%s shape=%s", file_path, image.shape)
         self.status_var.set(f"已打开：{Path(file_path).name}\n点击“开始检测”查看结果。")
@@ -580,7 +671,7 @@ class WuziqiDetectorApp(tk.Tk):
 
         try:
             start_time = time.perf_counter()
-            result = detect_board(self.image_bgr)
+            result = self._detect_board_state(self.image_bgr)
             self.last_detection_result = result
             elapsed_ms = (time.perf_counter() - start_time) * 1000
             logger.debug(
@@ -591,14 +682,15 @@ class WuziqiDetectorApp(tk.Tk):
                 len(result.horizontal_lines),
                 len(result.vertical_lines),
             )
-            if self.recommendation_in_progress:
-                logger.info("detection observed while thinking; board state update skipped")
-            else:
-                self._update_recommendation(result)
-            self.result_image_bgr = draw_detection(self.image_bgr, result, self.recommended_move, self.candidate_moves)
+            self._update_recommendation(result)
+            self.result_image_bgr = self._build_result_preview(result)
 
             if result.found:
-                point_count = result.intersections.reshape(-1, 2).shape[0]
+                point_count = (
+                    result.intersections.reshape(-1, 2).shape[0]
+                    if result.intersections is not None
+                    else 0
+                )
                 black_count = int((result.stones == 1).sum()) if result.stones is not None else 0
                 white_count = int((result.stones == 2).sum()) if result.stones is not None else 0
                 black_positions = np.argwhere(result.stones == 1).tolist() if result.stones is not None else []
@@ -635,6 +727,100 @@ class WuziqiDetectorApp(tk.Tk):
                 self._set_busy(False)
             self.refresh_preview()
 
+    def _detect_board_state(self, image):
+        vision_engine = self.__dict__.get("vision_engine")
+        if vision_engine is not None:
+            observation = vision_engine.observe(image)
+            return self._observation_to_detection_result(observation)
+
+        if self.__dict__.get("locked_board_detection") is not None:
+            result = sample_board_state(image, self.locked_board_detection)
+            if result.found:
+                return result
+            logger.info("locked board sampling failed; falling back to full detection")
+
+        result = detect_board(image)
+        if result.found:
+            self.locked_board_detection = result
+        return result
+
+    def _observation_to_detection_result(self, observation):
+        confidence = getattr(observation, "confidence", None)
+        unknown_mask = getattr(observation, "unknown_mask", None)
+        intersections = getattr(observation, "intersections", None)
+        horizontal_lines = getattr(observation, "horizontal_lines", None)
+        vertical_lines = getattr(observation, "vertical_lines", None)
+        method = getattr(observation, "method", None) or getattr(observation, "source", "vision")
+        return BoardDetectionResult(
+            found=observation.found,
+            horizontal_lines=list(horizontal_lines) if horizontal_lines is not None else [],
+            vertical_lines=list(vertical_lines) if vertical_lines is not None else [],
+            intersections=intersections.copy() if intersections is not None else None,
+            debug_edges=getattr(observation, "debug_image", None),
+            method=method,
+            stones=observation.stones.copy() if observation.stones is not None else None,
+            confidence=confidence.copy() if confidence is not None else None,
+            unknown_mask=unknown_mask.copy() if unknown_mask is not None else None,
+        )
+
+    def _build_result_preview(self, result):
+        detection_preview = draw_detection(
+            self.image_bgr,
+            result,
+            self.recommended_move,
+            self.candidate_moves,
+        )
+        tracker = self.__dict__.get("board_tracker")
+        trusted_board = getattr(tracker, "committed_board", None)
+        if trusted_board is None:
+            trusted_board = self.__dict__.get("previous_board")
+        return compose_detection_with_trusted_board(
+            detection_preview,
+            trusted_board,
+            observation=getattr(result, "stones", None),
+            recommended_move=self.recommended_move,
+            candidate_moves=self.candidate_moves,
+        )
+
+    def _merge_unknown_stones(self, stones):
+        board = stones.copy()
+        unknown_mask = board == UNKNOWN_STONE
+        if not np.any(unknown_mask):
+            return board
+        previous = self.__dict__.get("previous_board")
+        if previous is not None and previous.shape == board.shape:
+            board[unknown_mask] = previous[unknown_mask]
+        else:
+            board[unknown_mask] = 0
+        logger.info("merged unknown sampled points count=%s", int(np.count_nonzero(unknown_mask)))
+        return board
+
+    def _state_detection_result(self, result, board):
+        return type(result)(
+            found=result.found,
+            horizontal_lines=result.horizontal_lines,
+            vertical_lines=result.vertical_lines,
+            intersections=result.intersections,
+            debug_edges=result.debug_edges,
+            method=result.method,
+            stones=board.copy(),
+            confidence=getattr(result, "confidence", None),
+            unknown_mask=getattr(result, "unknown_mask", None),
+        )
+
+    def _reset_board_tracker(self):
+        self.board_tracker = BoardTracker()
+
+    def _current_board_tracker(self):
+        tracker = self.__dict__.get("board_tracker")
+        if tracker is None:
+            tracker = BoardTracker(self.__dict__.get("previous_board"), self.__dict__.get("move_history", []))
+            self.board_tracker = tracker
+        return tracker
+
+    def _sync_board_tracker_from_app(self):
+        self.board_tracker = BoardTracker(self.__dict__.get("previous_board"), self.__dict__.get("move_history", []))
+
     def select_screen_region(self):
         self.stop_continuous_detection()
         self.previous_board = None
@@ -647,8 +833,11 @@ class WuziqiDetectorApp(tk.Tk):
         self.engine_analysis = None
         self.last_capture_scaled_rect = None
         self.last_state_detection_result = None
+        self.locked_board_detection = None
+        self._reset_board_tracker()
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
+        self.thinking_board_change_candidate = None
         self.status_var.set("请在屏幕上拖拽框选五子棋棋盘区域。")
         self.iconify()
         self.after(250, self._open_screen_selection_overlay)
@@ -663,6 +852,28 @@ class WuziqiDetectorApp(tk.Tk):
         self.tracked_region_rect = rect
         self.tracked_region_logical_size = self.last_selection_screen_size
         self.start_continuous_detection()
+
+    def start_board_quad_calibration(self):
+        self.stop_continuous_detection()
+        self.status_var.set("请依次点击棋盘四角。")
+        self.iconify()
+        self.after(250, self._open_board_quad_calibration_overlay)
+
+    def _open_board_quad_calibration_overlay(self):
+        BoardQuadCalibrationOverlay(self, self.save_board_quad_calibration)
+
+    def save_board_quad_calibration(self, screen_points):
+        self.deiconify()
+        self.lift()
+        quad = np.asarray(screen_points, dtype=np.float32)
+        scaled_rect = self.__dict__.get("last_capture_scaled_rect")
+        if scaled_rect is not None:
+            left, top, _right, _bottom = scaled_rect
+            quad = quad - np.array([left, top], dtype=np.float32)
+
+        save_board_quad(BOARD_QUAD_PATH, quad)
+        logger.info("board quad calibration saved path=%s quad=%s", BOARD_QUAD_PATH, quad.tolist())
+        self.status_var.set(f"已保存棋盘四角标定：{BOARD_QUAD_PATH}")
 
     def capture_tracked_region(self):
         if self.tracked_region_rect is None or self.tracked_region_logical_size is None:
@@ -754,25 +965,96 @@ class WuziqiDetectorApp(tk.Tk):
         if not result.found or result.stones is None:
             return
         if self.recommendation_in_progress:
-            logger.info("board state update ignored while recommendation is running")
+            self._handle_detection_while_thinking(result)
             return
 
-        self.last_state_detection_result = result
-        board = result.stones.copy()
         own_color = self._own_color()
-        if self.auto_play_pending_move is not None and board[self.auto_play_pending_move] == own_color:
-            logger.info("auto play move confirmed move=%s", self.auto_play_pending_move)
-            self.auto_play_pending_move = None
-        elif (
-            self.auto_play_pending_move is not None
-            and board[self.auto_play_pending_move] == opponent_color(own_color)
-        ):
+        tracker_update = self._current_board_tracker().observe(
+            result.stones,
+            own_color,
+            self.recommended_move,
+            confidence=getattr(result, "confidence", None),
+        )
+        board = tracker_update.board
+        change = tracker_update.change
+        if not tracker_update.accepted:
+            self.thinking_board_change_candidate = None
+            self.last_state_detection_result = self._state_detection_result(result, board)
+            self.recommendation_source = "等待画面恢复"
+            self.recommendation_note = "检测到遮挡，已冻结可信棋盘"
+            if tracker_update.relock_requested:
+                self.locked_board_detection = None
+                self.recommendation_note = "连续检测到遮挡，正在重新锁定棋盘"
             logger.info(
-                "auto play pending move occupied by opponent move=%s",
-                self.auto_play_pending_move,
+                "ignored obstructed board observation kind=%s reason=%s relock=%s added=%s removed=%s",
+                change.kind,
+                tracker_update.reason,
+                tracker_update.relock_requested,
+                change.diff.added,
+                change.diff.removed,
             )
+            return
+
+        if tracker_update.reason == "new_game":
+            self._reset_recommendation_state_for_new_game()
+        self.last_state_detection_result = self._state_detection_result(result, board)
+        self.move_history = list(self._current_board_tracker().move_history)
+        self._release_auto_play_pending_if_observed(board, own_color)
+        self.thinking_board_change_candidate = None
+        self._apply_board_change(board, change, own_color, sync_state=False)
+        self.previous_board = board.copy()
+
+    def _reset_recommendation_state_for_new_game(self):
+        self.pending_recommendation = None
+        self.match_time_used_ms = 0
+        self.recommended_move = None
+        self.recommendation_source = "新一局"
+        self.recommendation_note = "检测到新一局，已清空上一局状态"
+        self.candidate_moves = []
+        self.engine_analysis = None
+        self.auto_played_request_id = None
+        self.auto_play_pending_move = None
+        self.thinking_board_change_candidate = None
+
+    def _release_auto_play_pending_if_observed(self, board, own_color):
+        pending_move = self.__dict__.get("auto_play_pending_move")
+        if pending_move is None:
+            return
+        row, col = pending_move
+        if not (0 <= row < board.shape[0] and 0 <= col < board.shape[1]):
+            return
+        if board[pending_move] == own_color:
+            logger.info("auto play move confirmed move=%s", pending_move)
             self.auto_play_pending_move = None
-        change = classify_board_change(self.previous_board, board, own_color, self.recommended_move)
+        elif board[pending_move] == opponent_color(own_color):
+            logger.info("auto play pending move occupied by opponent move=%s", pending_move)
+            self.auto_play_pending_move = None
+
+    def _is_obstructed_board_change(self, change):
+        if self.previous_board is None:
+            return False
+        if change.kind == "board_changed_many":
+            return True
+        if change.kind == "undo_detected":
+            return bool(change.diff.added) or len(change.diff.removed) > 2
+        if len(change.diff.added) == 1 and not change.diff.removed:
+            row, col, stone = change.diff.added[0]
+            expected = self._expected_next_color(self.previous_board)
+            if expected is not None and stone != expected:
+                return True
+            return self._is_far_from_existing_stones(row, col)
+        return False
+
+    def _is_far_from_existing_stones(self, row, col):
+        if self.previous_board is None:
+            return False
+        occupied = np.argwhere(self.previous_board != 0)
+        if occupied.size == 0:
+            return False
+        distances = np.max(np.abs(occupied - np.array([row, col])), axis=1)
+        return bool(np.min(distances) > LEGAL_MOVE_NEIGHBOR_RADIUS)
+
+    def _apply_board_change(self, board, change, own_color, sync_state=True):
         logger.info(
             "board_change kind=%s move=%s added=%s removed=%s own_color=%s",
             change.kind,
@@ -784,10 +1066,17 @@ class WuziqiDetectorApp(tk.Tk):
         if self._is_opponent_move_during_own_turn(change, own_color):
             logger.info("ignored impossible opponent move while own turn move=%s", change.move)
             return
-        self.move_history = update_move_history(self.move_history, change, board)
+        if sync_state:
+            self.move_history = update_move_history(self.move_history, change, board)
         logger.info("move_history length=%s tail=%s", len(self.move_history), self.move_history[-8:])
 
-        if change.kind in {"initial", "normal_opponent_move", "undo_detected", "board_changed_many"}:
+        if change.kind == "initial" and not self._is_own_turn(board, own_color):
+            self.recommended_move = None
+            self.recommendation_source = "等待对方落子"
+            self.recommendation_note = "等待对方落子"
+            self.candidate_moves = []
+            self.engine_analysis = None
+        elif change.kind in {"initial", "normal_opponent_move", "undo_detected", "board_changed_many"}:
             if change.kind == "normal_opponent_move":
                 self.recommendation_note = f"对方落子：{format_move(change.move)}"
             elif change.kind == "undo_detected":
@@ -812,18 +1101,170 @@ class WuziqiDetectorApp(tk.Tk):
             else:
                 self.recommendation_source = "等待对方落子"
 
-        self.previous_board = board
+        if sync_state:
+            self.previous_board = board
+            self._sync_board_tracker_from_app()
+
+    def _handle_detection_while_thinking(self, result):
+        self.last_detection_result = result
+        own_color = self._own_color()
+        tracker_update = self._preview_tracker_update(result, own_color)
+        board = tracker_update.board
+        change = tracker_update.change
+        if not tracker_update.accepted:
+            self.thinking_board_change_candidate = None
+            self.last_state_detection_result = self._state_detection_result(result, board)
+            self.recommendation_source = "等待画面恢复"
+            self.recommendation_note = "检测到低置信或遮挡，等待棋盘同步"
+            if tracker_update.relock_requested:
+                self.locked_board_detection = None
+                self.recommendation_note = "连续检测到低置信或遮挡，正在重新锁定棋盘"
+            logger.info(
+                "ignored untrusted board observation while thinking kind=%s reason=%s relock=%s added=%s removed=%s",
+                change.kind,
+                tracker_update.reason,
+                tracker_update.relock_requested,
+                change.diff.added,
+                change.diff.removed,
+            )
+            return
+
+        if not self._is_stable_eligible_thinking_change(change, board, own_color):
+            self.thinking_board_change_candidate = None
+            logger.info(
+                "ignored unstable board observation while thinking kind=%s added=%s removed=%s",
+                change.kind,
+                change.diff.added,
+                change.diff.removed,
+            )
+            return
+
+        signature = self._thinking_change_signature(board, change)
+        candidate_signature, count = self.__dict__.get("thinking_board_change_candidate") or (None, 0)
+        count = count + 1 if candidate_signature == signature else 1
+        self.thinking_board_change_candidate = (signature, count)
+        logger.info(
+            "held board change while thinking signature=%s stable_count=%s required=%s",
+            signature,
+            count,
+            STABLE_THINKING_CHANGE_FRAMES,
+        )
+        if count < STABLE_THINKING_CHANGE_FRAMES:
+            return
+
+        tracker_update = self._current_board_tracker().observe(
+            result.stones,
+            own_color,
+            self.recommended_move,
+            confidence=getattr(result, "confidence", None),
+        )
+        board = tracker_update.board
+        change = tracker_update.change
+        if not tracker_update.accepted:
+            self.thinking_board_change_candidate = None
+            self.last_state_detection_result = self._state_detection_result(result, board)
+            self.recommendation_source = "等待画面恢复"
+            self.recommendation_note = "检测到低置信或遮挡，等待棋盘同步"
+            logger.info(
+                "stable thinking change rejected on commit kind=%s reason=%s added=%s removed=%s",
+                change.kind,
+                tracker_update.reason,
+                change.diff.added,
+                change.diff.removed,
+            )
+            return
+
+        self.thinking_board_change_candidate = None
+        self.last_state_detection_result = self._state_detection_result(result, board)
+        self.move_history = list(self._current_board_tracker().move_history)
+        logger.info("accepted stable board change while thinking kind=%s move=%s", change.kind, change.move)
+        self._cancel_recommendation()
+        self._release_auto_play_pending_if_observed(board, own_color)
+        self._apply_board_change(board, change, own_color, sync_state=False)
+        self.previous_board = board.copy()
+
+    def _preview_tracker_update(self, result, own_color):
+        tracker = self._current_board_tracker()
+        preview_tracker = BoardTracker(
+            self.__dict__.get("previous_board"),
+            self.__dict__.get("move_history", []),
+            relock_after_obstructed=tracker.relock_after_obstructed,
+        )
+        return preview_tracker.observe(
+            result.stones,
+            own_color,
+            self.recommended_move,
+            confidence=getattr(result, "confidence", None),
+        )
+
+    def _thinking_change_signature(self, board, change):
+        occupied = tuple(
+            (int(row), int(col), int(board[row, col]))
+            for row, col in np.argwhere(board != 0)
+        )
+        return (
+            change.kind,
+            tuple(change.diff.added),
+            tuple(change.diff.removed),
+            occupied,
+        )
+
+    def _is_stable_eligible_thinking_change(self, change, board, own_color) -> bool:
+        if change.diff.removed:
+            return False
+        if not change.diff.added:
+            return False
+        for row, col, stone in change.diff.added:
+            if board[row, col] != stone:
+                return False
+        if self._current_board_tracker().is_legal_catchup_change(change):
+            return True
+        if change.kind not in {"normal_opponent_move", "own_move_confirmed"}:
+            return False
+        expected = self._expected_next_color(self.previous_board)
+        if len(change.diff.added) == 1:
+            row, col, stone = change.diff.added[0]
+            if expected is not None and stone != expected:
+                return False
+            if change.kind == "normal_opponent_move":
+                return stone == opponent_color(own_color)
+            return stone == own_color
+        if change.kind == "normal_opponent_move" and self._is_missed_own_move_then_opponent_reply(change, own_color):
+            if expected is not None and expected != own_color:
+                return False
+            own_move_count = sum(1 for _row, _col, stone in change.diff.added if stone == own_color)
+            opponent_move_count = sum(
+                1 for _row, _col, stone in change.diff.added if stone == opponent_color(own_color)
+            )
+            return own_move_count == 1 and opponent_move_count == 1
+        return False
+
+    def _expected_next_color(self, board):
+        if board is None:
+            return BLACK
+        black_count = int(np.count_nonzero(board == BLACK))
+        white_count = int(np.count_nonzero(board == WHITE))
+        return BLACK if black_count == white_count else WHITE
 
     def _is_opponent_move_during_own_turn(self, change, own_color) -> bool:
         if change.kind != "normal_opponent_move" or self.previous_board is None:
             return False
+        if self._is_missed_own_move_then_opponent_reply(change, own_color):
+            return False
         return self._is_own_turn(self.previous_board, own_color)
+
+    def _is_missed_own_move_then_opponent_reply(self, change, own_color) -> bool:
+        if len(change.diff.added) != 2 or change.diff.removed:
+            return False
+        added_colors = [stone for _row, _col, stone in change.diff.added]
+        return added_colors.count(own_color) == 1 and added_colors.count(opponent_color(own_color)) == 1
 
     def _start_recommendation(self, board, own_color, note, move_history=None):
         if self.recommendation_in_progress:
             logger.info("recommendation replaced running search note=%s", note)
             self._cancel_recommendation()
 
+        self.thinking_board_change_candidate = None
         self.recommendation_request_id += 1
         request_id = self.recommendation_request_id
         settings = self._engine_settings()
@@ -1292,6 +1733,23 @@ class WuziqiDetectorApp(tk.Tk):
             logger.info("stale recommendation ignored request_id=%s", result["request_id"])
             return
 
+        if self.__dict__.get("thinking_board_change_candidate") is not None:
+            logger.info(
+                "recommendation result ignored while board sync is pending request_id=%s",
+                result["request_id"],
+            )
+            self.pending_recommendation = None
+            self.thinking_board_change_candidate = None
+            self.recommendation_in_progress = False
+            self._stop_thinking_progress(result["elapsed_ms"], label="思考：等待棋盘同步")
+            self.recommended_move = None
+            self.recommendation_source = "等待棋盘同步"
+            self.recommendation_note = "检测到棋盘变化，等待连续确认后重新思考"
+            self.candidate_moves = []
+            self.engine_analysis = None
+            self.refresh_preview()
+            return
+
         self.recommendation_in_progress = False
         self._stop_thinking_progress(result["elapsed_ms"])
         self.match_time_used_ms += int(result["elapsed_ms"])
@@ -1334,7 +1792,7 @@ class WuziqiDetectorApp(tk.Tk):
         )
         self._maybe_auto_play_recommendation(result)
         if self.image_bgr is not None and self.last_detection_result is not None:
-            self.result_image_bgr = draw_detection(self.image_bgr, self.last_detection_result, self.recommended_move, self.candidate_moves)
+            self.result_image_bgr = self._build_result_preview(self.last_detection_result)
         self.refresh_preview()
 
     def _maybe_auto_play_recommendation(self, result):
@@ -1414,6 +1872,7 @@ class WuziqiDetectorApp(tk.Tk):
 
     def _cancel_recommendation(self):
         self.pending_recommendation = None
+        self.thinking_board_change_candidate = None
         self._close_engine_session()
         if self.recommendation_in_progress:
             self.recommendation_request_id += 1
@@ -1526,8 +1985,11 @@ class WuziqiDetectorApp(tk.Tk):
         self.candidate_moves = []
         self.engine_analysis = None
         self.last_state_detection_result = None
+        self.locked_board_detection = None
+        self._reset_board_tracker()
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
+        self.thinking_board_change_candidate = None
         logger.info("own color changed own_color=%s", self._own_color())
         self.status_var.set(f"已切换我方：{self._own_color_text()}")
 
@@ -1541,6 +2003,7 @@ class WuziqiDetectorApp(tk.Tk):
         state = "disabled" if busy else "normal"
         self.open_button.configure(state=state)
         self.select_button.configure(state=state)
+        self.calibrate_quad_button.configure(state=state)
         self.detect_button.configure(state=state)
         self.engine_button.configure(state=state)
         self.color_box.configure(state="disabled" if busy else "readonly")

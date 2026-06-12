@@ -1,0 +1,14 @@
+{
+  "name": "board_state_patch_v1",
+  "patch_size": 48,
+  "input_layout": "NCHW",
+  "color_order": "RGB",
+  "normalization": "scale_0_1",
+  "classes": [
+    "empty",
+    "black",
+    "white",
+    "unknown"
+  ],
+  "confidence_threshold": 0.82
+}

@@ -1,0 +1,15 @@
+{
+  "patch_count": 450,
+  "class_counts": {
+    "empty": 25,
+    "black": 2,
+    "white": 0,
+    "unknown": 423
+  },
+  "train_accuracy": 0.5555555820465088,
+  "model_path": "models\\vision\\board_state_patch_v1.onnx",
+  "metadata_path": "models\\vision\\metadata.json",
+  "patch_size": 48,
+  "epochs": 3,
+  "batch_size": 32
+}

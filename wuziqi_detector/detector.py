@@ -6,16 +6,20 @@ import numpy as np
 
 logger = logging.getLogger(__name__)
 
+UNKNOWN_STONE = 3
+
 
 @dataclass(frozen=True)
 class BoardDetectionResult:
     found: bool
     horizontal_lines: list[float]
     vertical_lines: list[float]
-    intersections: np.ndarray
+    intersections: np.ndarray | None
     debug_edges: np.ndarray | None = None
     method: str = ""
     stones: np.ndarray | None = None
+    confidence: np.ndarray | None = None
+    unknown_mask: np.ndarray | None = None
 
 
 def _cluster_positions(values: list[float], tolerance: float) -> list[float]:
@@ -174,10 +178,26 @@ def _classify_stone(gray_roi: np.ndarray, circle_mask: np.ndarray) -> int:
     return 0
 
 
+def _has_colored_obstruction(bgr_roi: np.ndarray, circle_mask: np.ndarray) -> bool:
+    pixels = bgr_roi[circle_mask > 0]
+    if pixels.size == 0:
+        return False
+
+    hsv = cv2.cvtColor(pixels.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
+    hue = hsv[:, 0]
+    saturation = hsv[:, 1]
+    value = hsv[:, 2]
+
+    vivid = (saturation > 130) & (value > 70) & (value < 245)
+    board_or_grid_hue = (hue >= 85) & (hue <= 115)
+    return float(np.mean(vivid & ~board_or_grid_hue)) > 0.18
+
+
 def _detect_stones(image: np.ndarray, intersections: np.ndarray, horizontal_lines: list[float], vertical_lines: list[float]) -> np.ndarray:
     grid_size = intersections.shape[0]
     stones = np.zeros((grid_size, grid_size), dtype=np.uint8)
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
+    color_image = image if image.ndim == 3 else None
     step = _estimate_grid_step(horizontal_lines, vertical_lines)
     radius = max(6, int(round(step * 0.34)))
     height, width = gray.shape[:2]
@@ -197,7 +217,12 @@ def _detect_stones(image: np.ndarray, intersections: np.ndarray, horizontal_line
             roi = gray[top:bottom, left:right]
             mask = np.zeros(roi.shape, dtype=np.uint8)
             cv2.circle(mask, (center_x - left, center_y - top), radius, 255, -1, cv2.LINE_AA)
-            stones[row, col] = _classify_stone(roi, mask)
+            stone = _classify_stone(roi, mask)
+            if stone == 0 and color_image is not None:
+                color_roi = color_image[top:bottom, left:right]
+                if _has_colored_obstruction(color_roi, mask):
+                    stone = UNKNOWN_STONE
+            stones[row, col] = stone
 
     black_positions = np.argwhere(stones == 1).tolist()
     white_positions = np.argwhere(stones == 2).tolist()
@@ -306,6 +331,36 @@ def detect_board(image: np.ndarray, grid_size: int = 15) -> BoardDetectionResult
     )
 
 
+def sample_board_state(image: np.ndarray, locked_result: BoardDetectionResult) -> BoardDetectionResult:
+    if image is None or image.size == 0:
+        logger.debug("sample_board_state empty image")
+        return BoardDetectionResult(False, [], [], np.empty((0, 0, 2), dtype=np.float32), method="sampled_empty")
+    if not locked_result.found or locked_result.intersections.size == 0:
+        logger.debug("sample_board_state invalid locked result")
+        return BoardDetectionResult(False, [], [], np.empty((0, 0, 2), dtype=np.float32), method="sampled_invalid")
+
+    stones = _detect_stones(
+        image,
+        locked_result.intersections,
+        locked_result.horizontal_lines,
+        locked_result.vertical_lines,
+    )
+    confidence = np.ones(stones.shape, dtype=np.float32)
+    unknown_mask = stones == UNKNOWN_STONE
+    confidence[unknown_mask] = 0.0
+    return BoardDetectionResult(
+        True,
+        list(locked_result.horizontal_lines),
+        list(locked_result.vertical_lines),
+        locked_result.intersections.copy(),
+        locked_result.debug_edges,
+        "sampled",
+        stones,
+        confidence,
+        unknown_mask,
+    )
+
+
 def draw_detection(
     image: np.ndarray,
     result: BoardDetectionResult,
@@ -324,13 +379,17 @@ def draw_detection(
     if not result.found:
         return output
 
+    if result.intersections is None:
+        return output
+
     for point in result.intersections.reshape(-1, 2):
         cv2.circle(output, tuple(np.round(point).astype(int)), 4, (0, 0, 255), -1, cv2.LINE_AA)
 
     if result.stones is not None:
         step = _estimate_grid_step(result.horizontal_lines, result.vertical_lines)
         radius = max(8, int(round(step * 0.28)))
-        for row, col in np.argwhere(result.stones > 0):
+        known_stones = (result.stones == 1) | (result.stones == 2)
+        for row, col in np.argwhere(known_stones):
             center = tuple(np.round(result.intersections[row, col]).astype(int))
             color = (255, 255, 0) if result.stones[row, col] == 1 else (255, 0, 255)
             cv2.circle(output, center, radius, color, 3, cv2.LINE_AA)

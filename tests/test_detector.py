@@ -1,7 +1,14 @@
 import cv2
 import numpy as np
 
-from wuziqi_detector.detector import _select_regular_grid, detect_board
+from wuziqi_detector.detector import (
+    UNKNOWN_STONE,
+    BoardDetectionResult,
+    _select_regular_grid,
+    detect_board,
+    draw_detection,
+    sample_board_state,
+)
 
 
 def make_synthetic_board(size=720, margin=70, grid=15):
@@ -93,6 +100,99 @@ def test_detects_black_and_white_stone_positions():
     assert int((result.stones == 1).sum()) == 4
     assert int((result.stones == 2).sum()) == 2
     assert result.stones[0, 0] == 0
+
+
+def test_sample_board_state_reuses_locked_grid_geometry():
+    image, margin, end = make_synthetic_board()
+    locked = detect_board(image)
+    assert locked.found is True
+
+    updated = image.copy()
+    step = (end - margin) // 14
+    cv2.circle(updated, (margin + 8 * step, margin + 7 * step), 22, (0, 0, 0), -1, cv2.LINE_AA)
+
+    sampled = sample_board_state(updated, locked)
+
+    assert sampled.found is True
+    assert sampled.method == "sampled"
+    assert sampled.horizontal_lines == locked.horizontal_lines
+    assert sampled.vertical_lines == locked.vertical_lines
+    assert np.array_equal(sampled.intersections, locked.intersections)
+    assert sampled.stones[7, 8] == 1
+
+
+def test_sample_board_state_uses_locked_intersections_without_grid_search():
+    clean, margin, end = make_synthetic_board()
+    reference = detect_board(clean)
+    step = (end - margin) // 14
+    image = np.full_like(clean, (202, 176, 118))
+    cv2.circle(image, (margin + 7 * step, margin + 7 * step), 22, (0, 0, 0), -1, cv2.LINE_AA)
+
+    result = sample_board_state(image, reference)
+
+    assert result.found is True
+    assert result.method == "sampled"
+    assert np.array_equal(result.intersections, reference.intersections)
+    assert result.stones[7, 7] == 1
+
+
+def test_sample_board_state_treats_clean_grid_intersections_as_empty():
+    image, _margin, _end = make_synthetic_board()
+    reference = detect_board(image)
+
+    result = sample_board_state(image, reference)
+
+    assert result.found is True
+    assert int(np.count_nonzero(result.stones == 1)) == 0
+    assert int(np.count_nonzero(result.stones == UNKNOWN_STONE)) == 0
+    assert np.all(result.stones == 0)
+
+
+def test_sample_board_state_ignores_star_points_on_empty_board():
+    image, margin, end = make_synthetic_board()
+    reference = detect_board(image)
+    step = (end - margin) // 14
+    star_points = [(3, 3), (3, 7), (3, 11), (7, 3), (7, 7), (7, 11), (11, 3), (11, 7), (11, 11)]
+    for row, col in star_points:
+        cv2.circle(image, (margin + col * step, margin + row * step), 5, (35, 32, 26), -1, cv2.LINE_AA)
+
+    result = sample_board_state(image, reference)
+
+    assert result.found is True
+    assert int(np.count_nonzero(result.stones == 1)) == 0
+    assert all(result.stones[row, col] == 0 for row, col in star_points)
+
+
+def test_sample_board_state_marks_colored_obstruction_unknown():
+    image, margin, end = make_synthetic_board()
+    reference = detect_board(image)
+    step = (end - margin) // 14
+    center = (margin + 7 * step, margin + 7 * step)
+    cv2.rectangle(image, (center[0] - 10, center[1] - 10), (center[0] + 10, center[1] + 10), (40, 180, 40), -1)
+
+    result = sample_board_state(image, reference)
+
+    assert result.stones[7, 7] == UNKNOWN_STONE
+
+
+def test_draw_detection_does_not_render_unknown_points_as_stones():
+    image = np.zeros((120, 120, 3), dtype=np.uint8)
+    lines = [float(10 + index * 7) for index in range(15)]
+    intersections = np.array([[[x, y] for x in lines] for y in lines], dtype=np.float32)
+    stones = np.zeros((15, 15), dtype=np.uint8)
+    stones[7, 7] = UNKNOWN_STONE
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=intersections,
+        stones=stones,
+    )
+
+    output = draw_detection(image, result)
+
+    assert not np.any(np.all(output == np.array([255, 0, 255], dtype=np.uint8), axis=2))
+    assert not np.any(np.all(output == np.array([255, 255, 0], dtype=np.uint8), axis=2))
 
 
 def test_returns_not_found_when_image_has_no_grid():

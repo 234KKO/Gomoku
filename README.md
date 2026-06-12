@@ -40,6 +40,10 @@ python app.py
 7. 计算并绘制 15x15 个交点
 8. 在每个交点附近取圆形区域，按亮暗比例识别黑棋、白棋或空位
 
+## 视觉层路线
+
+当前程序保留 OpenCV legacy 检测路径，同时引入 `wuziqi_detector.vision` 统一视觉接口。后续视觉模型会输出 15x15 棋盘状态、置信度和 unknown 点，主程序通过可信棋盘状态机决定是否提交。
+
 ## 棋子识别
 
 检测成功后，界面会显示黑棋和白棋数量。日志文件会记录棋子坐标：
@@ -59,3 +63,34 @@ logs/wuziqi_detector.log
 ```powershell
 python -m pytest -q
 ```
+
+## ONNX patch model
+
+At startup the app automatically looks for:
+
+```text
+models/vision/board_state_patch_v1.onnx
+data/vision/board_quad.json
+```
+
+If both files exist, the vision layer uses the ONNX patch backend. If either file is missing, or the model cannot be loaded, the app falls back to the legacy OpenCV backend. Before using the model path, select the board region and use "标定棋盘四角" to save `data/vision/board_quad.json`.
+
+The current ONNX wrapper expects `float32 [225, 48, 48, 3]` BGR patches in `0-1`, and model output `[225, 4]` with classes `empty / black / white / unknown`.
+## Minimal patch-model training
+
+A first `board_state_patch_v1.onnx` can be generated from the current smoke images with weak labels from the legacy detector:
+
+```powershell
+python -m wuziqi_detector.vision.train_patch_model --image-dir data\vision\smoke --quad data\vision\board_quad.json --output-dir models\vision
+python -m wuziqi_detector.vision.smoke_onnx --image data\vision\smoke\image.png --output-dir data\vision\smoke\onnx_check
+```
+
+This writes:
+
+```text
+models/vision/board_state_patch_v1.onnx
+models/vision/metadata.json
+models/vision/training_report.json
+```
+
+The first model is only a closed-loop artifact unless the training report has enough examples for every class. If `white` or `black` has very few samples, the model is expected to output many `unknown` points. Collect more real screenshots and correct weak labels before trusting ONNX for automatic play.
