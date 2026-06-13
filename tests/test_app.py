@@ -139,6 +139,43 @@ def test_detect_board_state_keeps_missing_intersections_unclickable():
     assert screen_point_for_board_move(result, (8, 6), (200, 100, 600, 500)) is None
 
 
+def test_detect_board_state_records_unknown_vision_observation():
+    unknown_mask = np.zeros((15, 15), dtype=bool)
+    unknown_mask[7, 7] = True
+    observation = BoardObservation(
+        found=True,
+        stones=np.zeros((15, 15), dtype=np.uint8),
+        confidence=np.ones((15, 15), dtype=np.float32),
+        unknown_mask=unknown_mask,
+        board_quad=None,
+        frame_id=1,
+        source="unit",
+        intersections=None,
+    )
+
+    class FakeVisionEngine:
+        def observe(self, image):
+            return observation
+
+    class FakeRecorder:
+        def __init__(self):
+            self.calls = []
+
+        def record_observation(self, frame, observed, event):
+            self.calls.append((frame.copy(), observed, event))
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.vision_engine = FakeVisionEngine()
+    app.vision_recorder = FakeRecorder()
+    frame = np.zeros((30, 30, 3), dtype=np.uint8)
+
+    app._detect_board_state(frame)
+
+    assert len(app.vision_recorder.calls) == 1
+    assert app.vision_recorder.calls[0][1] is observation
+    assert app.vision_recorder.calls[0][2] == "unknown_points"
+
+
 def test_auto_play_clicks_once_for_finished_recommendation():
     class FakeVar:
         def get(self):

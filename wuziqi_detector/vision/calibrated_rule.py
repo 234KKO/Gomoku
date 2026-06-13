@@ -1,9 +1,12 @@
 from dataclasses import dataclass
+from pathlib import Path
 
 import cv2
 import numpy as np
 
-from .observation import BoardStatePrediction
+from .manual_quad import load_board_quad
+from .normalizer import BoardNormalizer
+from .observation import BoardObservation, BoardStatePrediction
 
 EMPTY = 0
 BLACK = 1
@@ -148,3 +151,56 @@ class GridRuleSampler:
 
         edges = cv2.Canny(gray_roi, 40, 120)
         return float(np.mean(edges[mask] > 0))
+
+
+class CalibratedRuleVision:
+    def __init__(
+        self,
+        quad_path: str | Path,
+        output_size: int = 512,
+        sampler: GridRuleSampler | None = None,
+    ) -> None:
+        self.quad_path = Path(quad_path)
+        self.normalizer = BoardNormalizer(output_size=output_size)
+        self.sampler = sampler if sampler is not None else GridRuleSampler()
+        self._frame_id = 0
+
+    def observe(self, frame_bgr: np.ndarray) -> BoardObservation:
+        self._frame_id += 1
+        if not self.quad_path.exists():
+            return BoardObservation.missing(
+                frame_id=self._frame_id,
+                source="calibrated_rule",
+            )
+
+        quad = load_board_quad(self.quad_path)
+        normalized = self.normalizer.normalize(frame_bgr, quad)
+        prediction = self.sampler.sample(normalized)
+        return BoardObservation(
+            found=True,
+            stones=prediction.stones.copy(),
+            confidence=prediction.confidence.copy(),
+            unknown_mask=prediction.unknown_mask.copy(),
+            board_quad=quad.copy(),
+            frame_id=self._frame_id,
+            source="calibrated_rule",
+            normalized_image=normalized,
+            intersections=self._project_standard_intersections(quad),
+            method="calibrated_rule",
+        )
+
+    def _project_standard_intersections(self, quad: np.ndarray) -> np.ndarray:
+        source = np.array(
+            [
+                [0, 0],
+                [self.normalizer.output_size - 1, 0],
+                [self.normalizer.output_size - 1, self.normalizer.output_size - 1],
+                [0, self.normalizer.output_size - 1],
+            ],
+            dtype=np.float32,
+        )
+        target = np.asarray(quad, dtype=np.float32)
+        matrix = cv2.getPerspectiveTransform(source, target)
+        points = self.normalizer.standard_intersections().reshape(-1, 1, 2)
+        projected = cv2.perspectiveTransform(points, matrix)
+        return projected.reshape(15, 15, 2).astype(np.float32, copy=False)

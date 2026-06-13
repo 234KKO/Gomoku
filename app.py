@@ -44,7 +44,7 @@ from wuziqi_detector.opening_book import (
     load_counter_book_entries,
 )
 from wuziqi_detector.screen_capture import crop_scaled_region, normalize_rect, pil_image_to_bgr, scale_rect
-from wuziqi_detector.vision import VisionEngine
+from wuziqi_detector.vision import VisionEngine, VisionRecorder
 from wuziqi_detector.vision.manual_quad import save_board_quad
 
 
@@ -61,11 +61,18 @@ STABLE_THINKING_CHANGE_FRAMES = 2
 LEGAL_MOVE_NEIGHBOR_RADIUS = 4
 BOOK_DIR = Path(__file__).resolve().parent / "data" / "books"
 BOARD_QUAD_PATH = Path(__file__).resolve().parent / "data" / "vision" / "board_quad.json"
+VISION_RECORD_DIR = Path(__file__).resolve().parent / "data" / "vision_sessions"
+VISION_RECORD_ENV_VAR = "WUZIQI_RECORD_VISION"
+VISION_LOW_CONFIDENCE_THRESHOLD = 0.55
 MAIN_BOOK_PATH = BOOK_DIR / "main_book.jsonl"
 COUNTER_BOOK_PATH = BOOK_DIR / "counter_book.jsonl"
 WHITE_OFFBEAT_BOOK_PATH = BOOK_DIR / "white_offbeat_book.jsonl"
 ANTI_BOOK_PATH = BOOK_DIR / "anti_book.jsonl"
 _OPENING_BOOK_CACHE: OpeningBook | None = None
+
+
+def _env_flag(name: str) -> bool:
+    return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _default_opening_book() -> OpeningBook:
@@ -457,6 +464,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.locked_board_detection = None
         self.board_tracker = BoardTracker()
         self.vision_engine = VisionEngine()
+        self.vision_recorder = VisionRecorder(root_dir=VISION_RECORD_DIR) if _env_flag(VISION_RECORD_ENV_VAR) else None
         self.preview_ref = None
         self.last_selection_screen_size = None
         self.tracked_region_rect = None
@@ -731,6 +739,7 @@ class WuziqiDetectorApp(tk.Tk):
         vision_engine = self.__dict__.get("vision_engine")
         if vision_engine is not None:
             observation = vision_engine.observe(image)
+            self._maybe_record_vision_observation(image, observation)
             return self._observation_to_detection_result(observation)
 
         if self.__dict__.get("locked_board_detection") is not None:
@@ -743,6 +752,34 @@ class WuziqiDetectorApp(tk.Tk):
         if result.found:
             self.locked_board_detection = result
         return result
+
+    def _maybe_record_vision_observation(self, image, observation):
+        recorder = self.__dict__.get("vision_recorder")
+        if recorder is None:
+            return
+        event = self._vision_record_event(observation)
+        if event is None:
+            return
+        try:
+            recorder.record_observation(image, observation, event=event)
+        except Exception as exc:
+            logger.warning("vision observation recording failed: %s", exc)
+
+    def _vision_record_event(self, observation):
+        if not getattr(observation, "found", False):
+            return "not_found"
+
+        unknown_mask = getattr(observation, "unknown_mask", None)
+        if unknown_mask is not None and np.any(unknown_mask):
+            return "unknown_points"
+
+        confidence = getattr(observation, "confidence", None)
+        if confidence is not None:
+            confidence = np.asarray(confidence, dtype=np.float32)
+            if confidence.size and float(np.min(confidence)) < VISION_LOW_CONFIDENCE_THRESHOLD:
+                return "low_confidence"
+
+        return None
 
     def _observation_to_detection_result(self, observation):
         confidence = getattr(observation, "confidence", None)

@@ -71,7 +71,30 @@ def test_onnx_patch_vision_returns_missing_when_quad_file_is_absent(tmp_path):
     assert observation.stones is None
 
 
-def test_create_default_backend_uses_onnx_when_model_and_quad_exist(tmp_path):
+def test_create_default_backend_uses_calibrated_rule_when_quad_exists_by_default(tmp_path):
+    model_path = tmp_path / "board_state_patch_v1.onnx"
+    model_path.write_bytes(b"fake")
+    quad_path = tmp_path / "board_quad.json"
+    save_board_quad(quad_path, np.zeros((4, 2), dtype=np.float32))
+    created = []
+
+    def calibrated_factory(quad_path_arg):
+        created.append(quad_path_arg)
+        return "calibrated-backend"
+
+    backend = create_default_backend(
+        model_path=model_path,
+        quad_path=quad_path,
+        onnx_backend_factory=lambda _model_path, _quad_path: "onnx-backend",
+        calibrated_backend_factory=calibrated_factory,
+        legacy_backend_factory=lambda: "legacy-backend",
+    )
+
+    assert backend == "calibrated-backend"
+    assert created == [quad_path]
+
+
+def test_create_default_backend_uses_onnx_when_explicitly_enabled(tmp_path):
     model_path = tmp_path / "board_state_patch_v1.onnx"
     model_path.write_bytes(b"fake")
     quad_path = tmp_path / "board_quad.json"
@@ -85,7 +108,9 @@ def test_create_default_backend_uses_onnx_when_model_and_quad_exist(tmp_path):
     backend = create_default_backend(
         model_path=model_path,
         quad_path=quad_path,
+        use_onnx=True,
         onnx_backend_factory=onnx_factory,
+        calibrated_backend_factory=lambda _quad_path: "calibrated-backend",
         legacy_backend_factory=lambda: "legacy-backend",
     )
 
@@ -93,11 +118,30 @@ def test_create_default_backend_uses_onnx_when_model_and_quad_exist(tmp_path):
     assert created == [(model_path, quad_path)]
 
 
+def test_create_default_backend_falls_back_to_calibrated_when_onnx_fails(tmp_path):
+    model_path = tmp_path / "board_state_patch_v1.onnx"
+    model_path.write_bytes(b"fake")
+    quad_path = tmp_path / "board_quad.json"
+    save_board_quad(quad_path, np.zeros((4, 2), dtype=np.float32))
+
+    backend = create_default_backend(
+        model_path=model_path,
+        quad_path=quad_path,
+        use_onnx=True,
+        onnx_backend_factory=lambda _model_path, _quad_path: (_ for _ in ()).throw(RuntimeError("boom")),
+        calibrated_backend_factory=lambda _quad_path: "calibrated-backend",
+        legacy_backend_factory=lambda: "legacy-backend",
+    )
+
+    assert backend == "calibrated-backend"
+
+
 def test_create_default_backend_falls_back_to_legacy_without_model_or_quad(tmp_path):
     backend = create_default_backend(
         model_path=tmp_path / "missing.onnx",
         quad_path=tmp_path / "missing_quad.json",
         onnx_backend_factory=lambda _model_path, _quad_path: "onnx-backend",
+        calibrated_backend_factory=lambda _quad_path: "calibrated-backend",
         legacy_backend_factory=lambda: "legacy-backend",
     )
 
