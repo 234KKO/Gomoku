@@ -15,3 +15,15 @@ def test_save_and_load_board_quad(tmp_path):
     assert np.allclose(loaded, quad)
     payload = json.loads(path.read_text(encoding="utf-8"))
     assert payload["quad"][0] == [1.0, 2.0]
+
+
+def test_save_board_quad_orders_corners_for_perspective_transform(tmp_path):
+    path = tmp_path / "board_quad.json"
+    quad = np.array([[40, 100], [100, 98], [5, 6], [102, 7]], dtype=np.float32)
+
+    save_board_quad(path, quad)
+
+    assert np.allclose(
+        load_board_quad(path),
+        np.array([[5, 6], [102, 7], [100, 98], [40, 100]], dtype=np.float32),
+    )

@@ -909,8 +909,14 @@ class WuziqiDetectorApp(tk.Tk):
             quad = quad - np.array([left, top], dtype=np.float32)
 
         save_board_quad(BOARD_QUAD_PATH, quad)
+        self.vision_engine = VisionEngine()
+        self.locked_board_detection = None
+        self.last_detection_result = None
+        self.last_state_detection_result = None
         logger.info("board quad calibration saved path=%s quad=%s", BOARD_QUAD_PATH, quad.tolist())
         self.status_var.set(f"已保存棋盘四角标定：{BOARD_QUAD_PATH}")
+        if self.__dict__.get("tracked_region_rect") is not None:
+            self.start_continuous_detection()
 
     def capture_tracked_region(self):
         if self.tracked_region_rect is None or self.tracked_region_logical_size is None:

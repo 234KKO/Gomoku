@@ -33,6 +33,16 @@ def _draw_disc(
     cv2.circle(board, center, radius, color, thickness=-1, lineType=cv2.LINE_AA)
 
 
+def _draw_grid_frame(size: int = 180, start: int = 20, end: int = 160) -> tuple[np.ndarray, np.ndarray]:
+    frame = np.full((size, size, 3), (170, 190, 150), dtype=np.uint8)
+    lines = np.linspace(start, end, 15, dtype=np.float32)
+    for value in lines:
+        point = int(round(float(value)))
+        cv2.line(frame, (point, start), (point, end), (90, 80, 65), 2, cv2.LINE_AA)
+        cv2.line(frame, (start, point), (end, point), (90, 80, 65), 2, cv2.LINE_AA)
+    return frame, lines
+
+
 def test_grid_rule_sampler_classifies_empty_black_and_white_cells() -> None:
     board = _blank_board()
     _draw_disc(board, 7, 6, (20, 20, 20))
@@ -97,3 +107,23 @@ def test_calibrated_rule_vision_observes_from_saved_quad(tmp_path) -> None:
     assert observation.intersections.shape == (15, 15, 2)
     assert np.allclose(observation.intersections[0, 0], [20, 30])
     assert np.allclose(observation.intersections[-1, -1], [531, 541])
+
+
+def test_calibrated_rule_vision_refines_saved_quad_to_visible_grid_lines(tmp_path) -> None:
+    quad_path = tmp_path / "board_quad.json"
+    save_board_quad(
+        quad_path,
+        np.array([[5, 5], [145, 5], [145, 145], [5, 145]], dtype=np.float32),
+    )
+    frame, lines = _draw_grid_frame()
+    center = int(round(float(lines[7])))
+    cv2.circle(frame, (center, center), 8, (20, 20, 20), thickness=-1, lineType=cv2.LINE_AA)
+    vision = CalibratedRuleVision(quad_path=quad_path, output_size=512)
+
+    observation = vision.observe(frame)
+
+    assert observation.found is True
+    assert observation.method == "calibrated_rule_opencv_grid"
+    assert np.allclose(observation.intersections[0, 0], [lines[0], lines[0]], atol=2.0)
+    assert np.allclose(observation.intersections[-1, -1], [lines[-1], lines[-1]], atol=2.0)
+    assert observation.stones[7, 7] == BLACK

@@ -9,6 +9,7 @@ from wuziqi_detector.detector import BoardDetectionResult
 from wuziqi_detector.engine import EngineAnalysis, EngineLine, EngineSettings
 from wuziqi_detector.game_logic import BLACK, EMPTY, WHITE, TacticalRecommendation
 from wuziqi_detector.opening_book import AntiBookEntry, BookEntry, OpeningBook, code_to_move, sequence_to_moves
+from wuziqi_detector.vision.manual_quad import load_board_quad
 from wuziqi_detector.vision.observation import BoardObservation
 
 
@@ -630,6 +631,74 @@ def test_detect_current_image_restarts_saved_screen_region_after_stop(monkeypatc
 
     assert started == [True]
     assert info_messages == []
+
+
+def test_save_board_quad_calibration_resets_sync_and_restarts_calibrated_tracking(tmp_path, monkeypatch):
+    class FakeStatus:
+        def __init__(self):
+            self.messages = []
+
+        def set(self, value):
+            self.messages.append(value)
+
+    created_vision_engines = []
+
+    class FakeVisionEngine:
+        def __init__(self):
+            created_vision_engines.append(self)
+
+    quad_path = tmp_path / "board_quad.json"
+    monkeypatch.setattr(app_module, "BOARD_QUAD_PATH", quad_path)
+    monkeypatch.setattr(app_module, "VisionEngine", FakeVisionEngine)
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.deiconify = lambda: None
+    app.lift = lambda: None
+    app.status_var = FakeStatus()
+    app.last_capture_scaled_rect = (100, 200, 900, 1000)
+    app.tracked_region_rect = (50, 100, 450, 500)
+    app.tracked_region_logical_size = (960, 540)
+    app.previous_board = np.ones((15, 15), dtype=np.uint8)
+    app.move_history = [(7, 7, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history)
+    app.last_detection_result = object()
+    app.last_state_detection_result = object()
+    app.locked_board_detection = object()
+    app.auto_played_request_id = 4
+    app.auto_play_pending_move = (7, 7)
+    app.thinking_board_change_candidate = ("stale", 2)
+    app.vision_engine = object()
+    restarted = []
+    app.start_continuous_detection = lambda: restarted.append(True)
+
+    app.save_board_quad_calibration(
+        [
+            (500, 1000),
+            (105, 205),
+            (900, 210),
+            (895, 995),
+        ]
+    )
+
+    assert np.allclose(
+        load_board_quad(quad_path),
+        np.array(
+            [
+                [5, 5],
+                [800, 10],
+                [795, 795],
+                [400, 800],
+            ],
+            dtype=np.float32,
+        ),
+    )
+    assert len(created_vision_engines) == 1
+    assert app.vision_engine is created_vision_engines[0]
+    assert np.array_equal(app.previous_board, np.ones((15, 15), dtype=np.uint8))
+    assert app.move_history == [(7, 7, BLACK)]
+    assert np.array_equal(app.board_tracker.committed_board, np.ones((15, 15), dtype=np.uint8))
+    assert app.locked_board_detection is None
+    assert restarted == [True]
 
 
 def test_detect_current_image_without_image_or_region_shows_message(monkeypatch):

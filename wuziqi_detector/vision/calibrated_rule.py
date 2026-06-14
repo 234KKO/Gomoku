@@ -4,6 +4,8 @@ from pathlib import Path
 import cv2
 import numpy as np
 
+from wuziqi_detector.detector import detect_board
+
 from .manual_quad import load_board_quad
 from .normalizer import BoardNormalizer
 from .observation import BoardObservation, BoardStatePrediction
@@ -174,6 +176,26 @@ class CalibratedRuleVision:
             )
 
         quad = load_board_quad(self.quad_path)
+        grid_result = detect_board(frame_bgr)
+        if grid_result.found and grid_result.stones is not None:
+            confidence = np.ones(grid_result.stones.shape, dtype=np.float32)
+            unknown_mask = grid_result.stones == UNKNOWN
+            confidence[unknown_mask] = 0.0
+            return BoardObservation(
+                found=True,
+                stones=grid_result.stones.copy(),
+                confidence=confidence,
+                unknown_mask=unknown_mask,
+                board_quad=quad.copy(),
+                frame_id=self._frame_id,
+                source="calibrated_rule",
+                debug_image=grid_result.debug_edges,
+                intersections=grid_result.intersections.copy() if grid_result.intersections is not None else None,
+                horizontal_lines=list(grid_result.horizontal_lines),
+                vertical_lines=list(grid_result.vertical_lines),
+                method="calibrated_rule_opencv_grid",
+            )
+
         normalized = self.normalizer.normalize(frame_bgr, quad)
         prediction = self.sampler.sample(normalized)
         return BoardObservation(
