@@ -4,7 +4,7 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from wuziqi_detector.detector import detect_board
+from wuziqi_detector.detector import detect_board, sample_board_state
 
 from .manual_quad import load_board_quad
 from .normalizer import BoardNormalizer
@@ -166,6 +166,7 @@ class CalibratedRuleVision:
         self.normalizer = BoardNormalizer(output_size=output_size)
         self.sampler = sampler if sampler is not None else GridRuleSampler()
         self._frame_id = 0
+        self._locked_grid_result = None
 
     def observe(self, frame_bgr: np.ndarray) -> BoardObservation:
         self._frame_id += 1
@@ -176,11 +177,17 @@ class CalibratedRuleVision:
             )
 
         quad = load_board_quad(self.quad_path)
+        if self._locked_grid_result is not None:
+            sampled = self._observe_locked_grid(frame_bgr, quad)
+            if sampled is not None:
+                return sampled
+
         grid_result = detect_board(frame_bgr)
         if grid_result.found and grid_result.stones is not None:
             confidence = np.ones(grid_result.stones.shape, dtype=np.float32)
             unknown_mask = grid_result.stones == UNKNOWN
             confidence[unknown_mask] = 0.0
+            self._locked_grid_result = grid_result
             return BoardObservation(
                 found=True,
                 stones=grid_result.stones.copy(),
@@ -198,6 +205,7 @@ class CalibratedRuleVision:
 
         normalized = self.normalizer.normalize(frame_bgr, quad)
         prediction = self.sampler.sample(normalized)
+        self._locked_grid_result = None
         return BoardObservation(
             found=True,
             stones=prediction.stones.copy(),
@@ -209,6 +217,34 @@ class CalibratedRuleVision:
             normalized_image=normalized,
             intersections=self._project_standard_intersections(quad),
             method="calibrated_rule",
+        )
+
+    def _observe_locked_grid(self, frame_bgr: np.ndarray, quad: np.ndarray) -> BoardObservation | None:
+        locked = self._locked_grid_result
+        if locked is None or not locked.found or locked.intersections is None:
+            return None
+
+        result = sample_board_state(frame_bgr, locked)
+        if not result.found or result.stones is None:
+            self._locked_grid_result = None
+            return None
+
+        stones = result.stones.copy()
+        confidence = np.ones(stones.shape, dtype=np.float32)
+        unknown_mask = stones == UNKNOWN
+        confidence[unknown_mask] = 0.0
+        return BoardObservation(
+            found=True,
+            stones=stones,
+            confidence=confidence,
+            unknown_mask=unknown_mask,
+            board_quad=quad.copy(),
+            frame_id=self._frame_id,
+            source="calibrated_rule",
+            intersections=locked.intersections.copy(),
+            horizontal_lines=list(locked.horizontal_lines),
+            vertical_lines=list(locked.vertical_lines),
+            method="calibrated_rule_locked_grid",
         )
 
     def _project_standard_intersections(self, quad: np.ndarray) -> np.ndarray:

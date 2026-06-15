@@ -127,3 +127,25 @@ def test_calibrated_rule_vision_refines_saved_quad_to_visible_grid_lines(tmp_pat
     assert np.allclose(observation.intersections[0, 0], [lines[0], lines[0]], atol=2.0)
     assert np.allclose(observation.intersections[-1, -1], [lines[-1], lines[-1]], atol=2.0)
     assert observation.stones[7, 7] == BLACK
+
+
+def test_calibrated_rule_vision_reuses_locked_grid_after_initial_detection(tmp_path) -> None:
+    quad_path = tmp_path / "board_quad.json"
+    save_board_quad(
+        quad_path,
+        np.array([[5, 5], [145, 5], [145, 145], [5, 145]], dtype=np.float32),
+    )
+    frame, lines = _draw_grid_frame()
+    vision = CalibratedRuleVision(quad_path=quad_path, output_size=512)
+
+    first = vision.observe(frame)
+    blank = np.full_like(frame, (170, 190, 150))
+    second = vision.observe(blank)
+
+    assert first.method == "calibrated_rule_opencv_grid"
+    assert second.found is True
+    assert second.method == "calibrated_rule_locked_grid"
+    assert np.array_equal(second.intersections, first.intersections)
+    assert second.horizontal_lines == first.horizontal_lines
+    assert second.vertical_lines == first.vertical_lines
+    assert np.allclose(second.intersections[0, 0], [lines[0], lines[0]], atol=2.0)

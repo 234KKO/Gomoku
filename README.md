@@ -75,6 +75,8 @@ data/vision/board_quad.json
 
 If `data/vision/board_quad.json` exists, the app uses the calibrated rule backend by default. The ONNX patch backend is opt-in: set `WUZIQI_USE_ONNX_VISION=1` before starting the app. If ONNX is enabled but the model cannot be loaded, the app falls back to calibrated rules, then to the legacy OpenCV backend. Before using either calibrated backend, select the board region and use "标定棋盘四角" to save `data/vision/board_quad.json`.
 
+The ONNX backend is experimental and opt-in. The recommended default path for the current stable desktop workflow is calibrated rule vision from a saved board quad, with legacy OpenCV as fallback. State synchronization, obstruction handling, and auto-play safety are backend-agnostic and consume the unified board observation output.
+
 The current ONNX wrapper expects `float32 [225, 48, 48, 3]` BGR patches in `0-1`, and model output `[225, 4]` with classes `empty / black / white / unknown`.
 ## Minimal patch-model training
 

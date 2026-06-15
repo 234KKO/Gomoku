@@ -271,3 +271,124 @@ def test_tracker_accepts_high_confidence_added_stone():
 
     assert update.accepted is True
     assert update.change.kind == "normal_opponent_move"
+
+
+def test_tracker_can_require_stable_legal_move_before_commit():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    committed[7, 7] = BLACK
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=[(7, 7, BLACK)],
+        stable_move_frames=2,
+    )
+    observed = committed.copy()
+    observed[6, 8] = WHITE
+
+    first = tracker.observe(observed, own_color=BLACK)
+
+    assert first.accepted is False
+    assert first.reason == "pending_move_confirmation"
+    assert np.array_equal(first.board, committed)
+    assert np.array_equal(tracker.committed_board, committed)
+    assert tracker.move_history == [(7, 7, BLACK)]
+
+    confirmed = tracker.observe(observed, own_color=BLACK)
+
+    assert confirmed.accepted is True
+    assert confirmed.change.kind == "normal_opponent_move"
+    assert confirmed.change.move == (6, 8)
+    assert np.array_equal(tracker.committed_board, observed)
+    assert tracker.move_history == [(7, 7, BLACK), (6, 8, WHITE)]
+
+
+def test_tracker_drops_unstable_pending_move_when_view_recovers():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    committed[7, 7] = BLACK
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=[(7, 7, BLACK)],
+        stable_move_frames=2,
+    )
+    observed = committed.copy()
+    observed[6, 8] = WHITE
+
+    first = tracker.observe(observed, own_color=BLACK)
+    clear = tracker.observe(committed, own_color=BLACK)
+
+    assert first.accepted is False
+    assert first.reason == "pending_move_confirmation"
+    assert clear.accepted is True
+    assert clear.change.kind == "no_change"
+    assert np.array_equal(tracker.committed_board, committed)
+    assert tracker.move_history == [(7, 7, BLACK)]
+
+
+def test_tracker_freezes_candidate_when_neighboring_point_is_unknown():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    committed[7, 7] = BLACK
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=[(7, 7, BLACK)],
+        stable_move_frames=2,
+    )
+    observed = committed.copy()
+    observed[6, 8] = WHITE
+    observed[6, 9] = UNKNOWN_STONE
+    confidence = np.ones((15, 15), dtype=np.float32)
+    confidence[6, 9] = 0.0
+
+    first = tracker.observe(observed, own_color=BLACK, confidence=confidence)
+    second = tracker.observe(observed, own_color=BLACK, confidence=confidence)
+
+    assert first.accepted is False
+    assert first.reason == "nearby_low_confidence"
+    assert second.accepted is False
+    assert second.reason == "nearby_low_confidence"
+    assert np.array_equal(tracker.committed_board, committed)
+
+
+def test_tracker_waits_for_pending_move_when_obstruction_clears_to_no_change():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    committed[7, 7] = BLACK
+    committed[7, 8] = WHITE
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=[(7, 7, BLACK), (7, 8, WHITE)],
+    )
+    obstructed = committed.copy()
+    obstructed[0, 0] = BLACK
+    obstructed[1, 1] = WHITE
+    tracker.observe(obstructed, own_color=BLACK, pending_move=(6, 8))
+
+    clear_no_change = committed.copy()
+    update = tracker.observe(clear_no_change, own_color=BLACK, pending_move=(6, 8))
+
+    assert update.accepted is False
+    assert update.reason == "waiting_pending_move"
+    assert update.state == OCCLUDED
+    assert np.array_equal(tracker.committed_board, committed)
+
+
+def test_tracker_accepts_pending_move_when_it_appears_after_obstruction():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    committed[7, 7] = BLACK
+    committed[7, 8] = WHITE
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=[(7, 7, BLACK), (7, 8, WHITE)],
+        stable_move_frames=2,
+    )
+    obstructed = committed.copy()
+    obstructed[0, 0] = BLACK
+    obstructed[1, 1] = WHITE
+    tracker.observe(obstructed, own_color=BLACK, pending_move=(6, 8))
+
+    recovered = committed.copy()
+    recovered[6, 8] = BLACK
+    update = tracker.observe(recovered, own_color=BLACK, pending_move=(6, 8))
+
+    assert update.accepted is True
+    assert update.change.kind == "own_move_confirmed"
+    assert update.change.move == (6, 8)
+    assert np.array_equal(tracker.committed_board, recovered)
+    assert tracker.move_history == [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK)]
