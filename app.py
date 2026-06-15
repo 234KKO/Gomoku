@@ -886,6 +886,11 @@ class WuziqiDetectorApp(tk.Tk):
             stable_move_frames=STABLE_BOARD_MOVE_FRAMES,
         )
 
+    def _reset_vision_lock(self):
+        vision_engine = self.__dict__.get("vision_engine")
+        if hasattr(vision_engine, "reset_lock"):
+            vision_engine.reset_lock()
+
     def select_screen_region(self):
         self.stop_continuous_detection()
         self.previous_board = None
@@ -1060,6 +1065,7 @@ class WuziqiDetectorApp(tk.Tk):
             self.recommendation_note = "检测到遮挡，已冻结可信棋盘"
             if tracker_update.relock_requested:
                 self.locked_board_detection = None
+                self._reset_vision_lock()
                 self.recommendation_note = "连续检测到遮挡，正在重新锁定棋盘"
             logger.info(
                 "ignored obstructed board observation kind=%s reason=%s relock=%s added=%s removed=%s",
@@ -1292,6 +1298,7 @@ class WuziqiDetectorApp(tk.Tk):
             self.recommendation_note = "检测到低置信或遮挡，等待棋盘同步"
             if tracker_update.relock_requested:
                 self.locked_board_detection = None
+                self._reset_vision_lock()
                 self.recommendation_note = "连续检测到低置信或遮挡，正在重新锁定棋盘"
             logger.info(
                 "ignored untrusted board observation while thinking kind=%s reason=%s relock=%s added=%s removed=%s",

@@ -57,3 +57,7 @@ class VisionEngine:
 
     def observe(self, frame_bgr: np.ndarray) -> BoardObservation:
         return self.backend.observe(frame_bgr)
+
+    def reset_lock(self):
+        if hasattr(self.backend, "reset_lock"):
+            self.backend.reset_lock()

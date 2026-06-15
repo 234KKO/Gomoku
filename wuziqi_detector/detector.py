@@ -179,18 +179,31 @@ def _classify_stone(gray_roi: np.ndarray, circle_mask: np.ndarray) -> int:
 
 
 def _has_colored_obstruction(bgr_roi: np.ndarray, circle_mask: np.ndarray) -> bool:
-    pixels = bgr_roi[circle_mask > 0]
+    mask_bool = circle_mask > 0
+    pixels = bgr_roi[mask_bool]
     if pixels.size == 0:
         return False
 
-    hsv = cv2.cvtColor(pixels.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
-    hue = hsv[:, 0]
-    saturation = hsv[:, 1]
-    value = hsv[:, 2]
+    hsv_roi = cv2.cvtColor(bgr_roi, cv2.COLOR_BGR2HSV)
+    hue = hsv_roi[:, :, 0]
+    saturation = hsv_roi[:, :, 1]
+    value = hsv_roi[:, :, 2]
 
     vivid = (saturation > 130) & (value > 70) & (value < 245)
     board_or_grid_hue = (hue >= 85) & (hue <= 115)
-    return float(np.mean(vivid & ~board_or_grid_hue)) > 0.18
+    obstruction = vivid & ~board_or_grid_hue & mask_bool
+    if float(np.mean(obstruction[mask_bool])) <= 0.18:
+        return False
+
+    ys, xs = np.nonzero(mask_bool)
+    center_y = float(np.mean(ys))
+    center_x = float(np.mean(xs))
+    radius = max(1.0, min(float(np.max(xs) - np.min(xs)), float(np.max(ys) - np.min(ys))) / 2.0)
+    yy, xx = np.indices(mask_bool.shape)
+    core_mask = mask_bool & (((xx - center_x) ** 2 + (yy - center_y) ** 2) <= (radius * 0.45) ** 2)
+    if np.any(core_mask) and float(np.mean(obstruction[core_mask])) < 0.08:
+        return False
+    return True
 
 
 def _detect_stones(image: np.ndarray, intersections: np.ndarray, horizontal_lines: list[float], vertical_lines: list[float]) -> np.ndarray:

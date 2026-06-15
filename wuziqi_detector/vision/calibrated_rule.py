@@ -22,10 +22,11 @@ class CellEvidence:
     bright_ratio: float
     mean_value: float
     vivid_ratio: float
+    vivid_core_ratio: float
     edge_ratio: float
 
     def to_stone(self) -> tuple[int, np.float32]:
-        if self.vivid_ratio > 0.18:
+        if self.vivid_ratio > 0.18 and self.vivid_core_ratio >= 0.08:
             return UNKNOWN, np.float32(0.0)
         if self.dark_ratio > 0.42 and self.mean_value < 125.0:
             confidence = min(0.99, 0.70 + float(self.dark_ratio) * 0.35)
@@ -128,24 +129,45 @@ class GridRuleSampler:
             bright_ratio=bright_ratio,
             mean_value=float(np.mean(pixels)),
             vivid_ratio=self._vivid_obstruction_ratio(roi_bgr, mask_bool),
+            vivid_core_ratio=self._vivid_obstruction_core_ratio(roi_bgr, mask_bool),
             edge_ratio=self._edge_ratio(gray_roi, mask_bool),
         )
 
     def _vivid_obstruction_ratio(self, roi_bgr: np.ndarray, mask: np.ndarray) -> float:
-        pixels = roi_bgr[mask]
-        if pixels.size == 0:
+        obstruction = self._vivid_obstruction_mask(roi_bgr, mask)
+        if not np.any(mask):
+            return 0.0
+        return float(np.mean(obstruction[mask]))
+
+    def _vivid_obstruction_core_ratio(self, roi_bgr: np.ndarray, mask: np.ndarray) -> float:
+        obstruction = self._vivid_obstruction_mask(roi_bgr, mask)
+        if not np.any(mask):
             return 0.0
 
-        hsv = cv2.cvtColor(pixels.reshape(-1, 1, 3), cv2.COLOR_BGR2HSV).reshape(-1, 3)
-        hue = hsv[:, 0]
-        saturation = hsv[:, 1]
-        value = hsv[:, 2]
+        ys, xs = np.nonzero(mask)
+        center_y = float(np.mean(ys))
+        center_x = float(np.mean(xs))
+        radius = max(1.0, min(float(np.max(xs) - np.min(xs)), float(np.max(ys) - np.min(ys))) / 2.0)
+        yy, xx = np.indices(mask.shape)
+        core_mask = mask & (((xx - center_x) ** 2 + (yy - center_y) ** 2) <= (radius * 0.45) ** 2)
+        if not np.any(core_mask):
+            return 0.0
+        return float(np.mean(obstruction[core_mask]))
+
+    def _vivid_obstruction_mask(self, roi_bgr: np.ndarray, mask: np.ndarray) -> np.ndarray:
+        if roi_bgr.size == 0 or not np.any(mask):
+            return np.zeros(mask.shape, dtype=bool)
+
+        hsv = cv2.cvtColor(roi_bgr, cv2.COLOR_BGR2HSV)
+        hue = hsv[:, :, 0]
+        saturation = hsv[:, :, 1]
+        value = hsv[:, :, 2]
         vivid = (
             (saturation > self.obstruction_saturation)
             & (value > 70)
         )
         board_like_hue = (hue >= 35) & (hue <= 95)
-        return float(np.mean(vivid & ~board_like_hue))
+        return vivid & ~board_like_hue & mask
 
     def _edge_ratio(self, gray_roi: np.ndarray, mask: np.ndarray) -> float:
         if gray_roi.size == 0 or not np.any(mask):
@@ -166,6 +188,9 @@ class CalibratedRuleVision:
         self.normalizer = BoardNormalizer(output_size=output_size)
         self.sampler = sampler if sampler is not None else GridRuleSampler()
         self._frame_id = 0
+        self._locked_grid_result = None
+
+    def reset_lock(self) -> None:
         self._locked_grid_result = None
 
     def observe(self, frame_bgr: np.ndarray) -> BoardObservation:
@@ -263,6 +288,9 @@ class CalibratedRuleVision:
             return None
 
         stones = result.stones.copy()
+        if self._is_single_color_flood(stones):
+            self._locked_grid_result = None
+            return None
         confidence = np.ones(stones.shape, dtype=np.float32)
         unknown_mask = stones == UNKNOWN
         confidence[unknown_mask] = 0.0
@@ -279,6 +307,12 @@ class CalibratedRuleVision:
             vertical_lines=list(locked.vertical_lines),
             method="calibrated_rule_locked_grid",
         )
+
+    def _is_single_color_flood(self, stones: np.ndarray) -> bool:
+        non_empty = stones[stones != EMPTY]
+        if non_empty.size == 0:
+            return False
+        return bool(np.all(non_empty == non_empty[0]))
 
     def _project_standard_intersections(self, quad: np.ndarray) -> np.ndarray:
         source = np.array(

@@ -543,6 +543,62 @@ def test_update_recommendation_fast_syncs_single_manual_move():
     assert started[0][1] == BLACK
 
 
+def test_update_recommendation_resets_vision_lock_on_relock_requested():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in [
+        (7, 7, BLACK),
+        (7, 8, WHITE),
+        (6, 8, BLACK),
+        (8, 8, WHITE),
+        (6, 7, BLACK),
+    ]:
+        board[row, col] = stone
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK), (8, 8, WHITE), (6, 7, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, relock_after_obstructed=1, stable_move_frames=2)
+    app.recommended_move = None
+    app.recommendation_in_progress = False
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.locked_board_detection = object()
+    started = []
+
+    def fake_start_recommendation(next_board, own_color, note, move_history):
+        app.recommendation_in_progress = True
+        started.append((next_board.copy(), own_color, note, list(move_history)))
+
+    app._start_recommendation = fake_start_recommendation
+
+    reset_calls = []
+
+    class FakeVisionEngine:
+        def reset_lock(self):
+            reset_calls.append(True)
+
+    app.vision_engine = FakeVisionEngine()
+
+    obstructed = np.full((15, 15), BLACK, dtype=np.uint8)
+    obstructed_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=obstructed,
+    )
+
+    app._update_recommendation(obstructed_result)
+
+    assert len(reset_calls) == 1
+
+
 def test_update_recommendation_recovers_opponent_move_after_removed_stone_occlusion():
     class FakeColorVar:
         def get(self):
@@ -1003,6 +1059,56 @@ def test_update_recommendation_marks_visual_untrusted_while_thinking_on_rejected
     assert app.thinking_untrusted_reason == "low_confidence_added_stone"
     assert app.thinking_board_change_candidate is None
     assert app.recommendation_in_progress is True
+
+
+def test_update_recommendation_resets_vision_lock_on_relock_while_thinking():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    original_board = np.zeros((15, 15), dtype=np.uint8)
+    original_board[7, 7] = BLACK
+    original_board[7, 8] = WHITE
+    app.previous_board = original_board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, relock_after_obstructed=1)
+    app.recommended_move = None
+    app.recommendation_in_progress = True
+    app.thinking_board_change_candidate = None
+    app.thinking_visual_untrusted = False
+    app.thinking_untrusted_reason = None
+    app.last_state_detection_result = None
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.locked_board_detection = object()
+
+    reset_calls = []
+
+    class FakeVisionEngine:
+        def reset_lock(self):
+            reset_calls.append(True)
+
+    app.vision_engine = FakeVisionEngine()
+
+    confidence = np.ones((15, 15), dtype=np.float32)
+    confidence[8, 8] = 0.30
+    altered = original_board.copy()
+    altered[8, 8] = BLACK
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=altered,
+        confidence=confidence,
+    )
+
+    app._update_recommendation(result)
+
+    assert len(reset_calls) == 1
 
 
 def test_finish_recommendation_ignores_result_with_pending_board_sync():
