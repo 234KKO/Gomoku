@@ -258,6 +258,29 @@ def test_tracker_rejects_low_confidence_added_stone():
     assert np.array_equal(update.board, committed)
 
 
+def test_tracker_rejects_low_confidence_removed_stone():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    committed[7, 7] = BLACK
+    committed[7, 8] = WHITE
+    committed[6, 8] = BLACK
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=[(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK)],
+    )
+    observed = committed.copy()
+    observed[6, 8] = 0
+    confidence = np.ones((15, 15), dtype=np.float32)
+    confidence[6, 8] = 0.30
+
+    update = tracker.observe(observed, own_color=BLACK, confidence=confidence)
+
+    assert update.accepted is False
+    assert update.reason == "low_confidence_removed_stone"
+    assert np.array_equal(update.board, committed)
+    assert np.array_equal(tracker.committed_board, committed)
+    assert tracker.move_history == [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK)]
+
+
 def test_tracker_accepts_high_confidence_added_stone():
     committed = np.zeros((15, 15), dtype=np.uint8)
     committed[7, 7] = BLACK

@@ -543,6 +543,79 @@ def test_update_recommendation_fast_syncs_single_manual_move():
     assert started[0][1] == BLACK
 
 
+def test_update_recommendation_recovers_opponent_move_after_removed_stone_occlusion():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    board[7, 8] = WHITE
+    board[6, 8] = BLACK
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = None
+    app.recommendation_in_progress = False
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.thinking_board_change_candidate = None
+    app.pending_finished_recommendation = None
+    app.thinking_board_snapshot = None
+    app.thinking_visual_untrusted = False
+    app.thinking_untrusted_reason = None
+    app.locked_board_detection = object()
+    started = []
+
+    def fake_start_recommendation(next_board, own_color, note, move_history):
+        app.recommendation_in_progress = True
+        started.append((next_board.copy(), own_color, note, list(move_history)))
+
+    app._start_recommendation = fake_start_recommendation
+
+    obstructed = board.copy()
+    obstructed[6, 8] = EMPTY
+    low_confidence = np.ones((15, 15), dtype=np.float32)
+    low_confidence[6, 8] = 0.30
+    obstructed_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=obstructed,
+        confidence=low_confidence,
+    )
+
+    app._update_recommendation(obstructed_result)
+
+    assert started == []
+    assert np.array_equal(app.previous_board, board)
+    assert app.move_history == [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK)]
+
+    recovered = board.copy()
+    recovered[8, 8] = WHITE
+    recovered_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=recovered,
+        confidence=np.ones((15, 15), dtype=np.float32),
+    )
+
+    app._update_recommendation(recovered_result)
+
+    assert len(started) == 1
+    assert np.array_equal(app.previous_board, recovered)
+    assert app.move_history == [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK), (8, 8, WHITE)]
+    assert np.array_equal(started[0][0], recovered)
+    assert started[0][1] == BLACK
+
+
 def test_update_recommendation_retries_pending_auto_move_when_view_recovers_without_it():
     class FakeColorVar:
         def get(self):

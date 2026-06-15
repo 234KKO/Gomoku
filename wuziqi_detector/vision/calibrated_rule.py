@@ -183,7 +183,11 @@ class CalibratedRuleVision:
                 return sampled
 
         grid_result = detect_board(frame_bgr)
-        if grid_result.found and grid_result.stones is not None:
+        if (
+            grid_result.found
+            and grid_result.stones is not None
+            and self._grid_matches_saved_quad(grid_result, quad)
+        ):
             confidence = np.ones(grid_result.stones.shape, dtype=np.float32)
             unknown_mask = grid_result.stones == UNKNOWN
             confidence[unknown_mask] = 0.0
@@ -218,6 +222,35 @@ class CalibratedRuleVision:
             intersections=self._project_standard_intersections(quad),
             method="calibrated_rule",
         )
+
+    def _grid_matches_saved_quad(self, grid_result, quad: np.ndarray) -> bool:
+        if grid_result.intersections is None:
+            return False
+        intersections = np.asarray(grid_result.intersections, dtype=np.float32)
+        if intersections.shape[0] < 15 or intersections.shape[1] < 15:
+            return False
+
+        detected = np.array(
+            [
+                intersections[0, 0],
+                intersections[0, -1],
+                intersections[-1, -1],
+                intersections[-1, 0],
+            ],
+            dtype=np.float32,
+        )
+        expected = np.asarray(quad, dtype=np.float32)
+        if expected.shape != (4, 2):
+            return False
+
+        side_lengths = [
+            np.linalg.norm(expected[1] - expected[0]),
+            np.linalg.norm(expected[2] - expected[1]),
+            np.linalg.norm(expected[2] - expected[3]),
+            np.linalg.norm(expected[3] - expected[0]),
+        ]
+        tolerance = max(12.0, min(side_lengths) * 0.20)
+        return bool(np.max(np.linalg.norm(detected - expected, axis=1)) <= tolerance)
 
     def _observe_locked_grid(self, frame_bgr: np.ndarray, quad: np.ndarray) -> BoardObservation | None:
         locked = self._locked_grid_result

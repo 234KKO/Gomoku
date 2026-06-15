@@ -297,6 +297,9 @@ class BoardTracker:
         for row, col, _stone in change.diff.added:
             if float(confidence[row, col]) < 0.82:
                 return True, "low_confidence_added_stone"
+        for row, col, _stone in change.diff.removed:
+            if float(confidence[row, col]) < 0.82:
+                return True, "low_confidence_removed_stone"
         return False, ""
 
     def _nearby_untrusted_rejection_reason(

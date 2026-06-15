@@ -109,6 +109,30 @@ def test_calibrated_rule_vision_observes_from_saved_quad(tmp_path) -> None:
     assert np.allclose(observation.intersections[-1, -1], [531, 541])
 
 
+def test_calibrated_rule_vision_treats_saved_quad_as_authoritative_when_other_grid_is_visible(tmp_path) -> None:
+    quad_path = tmp_path / "board_quad.json"
+    quad = np.array([[220, 220], [350, 220], [350, 350], [220, 350]], dtype=np.float32)
+    save_board_quad(quad_path, quad)
+    frame = np.full((400, 400, 3), (170, 190, 150), dtype=np.uint8)
+
+    false_lines = np.linspace(20, 160, 15, dtype=np.float32)
+    for value in false_lines:
+        point = int(round(float(value)))
+        cv2.line(frame, (point, 20), (point, 160), (90, 80, 65), 2, cv2.LINE_AA)
+        cv2.line(frame, (20, point), (160, point), (90, 80, 65), 2, cv2.LINE_AA)
+
+    cv2.circle(frame, (285, 285), 10, (20, 20, 20), thickness=-1, lineType=cv2.LINE_AA)
+    vision = CalibratedRuleVision(quad_path=quad_path, output_size=512)
+
+    observation = vision.observe(frame)
+
+    assert observation.found is True
+    assert observation.method == "calibrated_rule"
+    assert observation.stones[7, 7] == BLACK
+    assert np.allclose(observation.intersections[0, 0], quad[0])
+    assert np.allclose(observation.intersections[-1, -1], quad[2])
+
+
 def test_calibrated_rule_vision_refines_saved_quad_to_visible_grid_lines(tmp_path) -> None:
     quad_path = tmp_path / "board_quad.json"
     save_board_quad(
