@@ -249,7 +249,55 @@ def test_detect_board_state_records_unknown_vision_observation():
     assert app.vision_recorder.calls[0][2] == "unknown_points"
 
 
-def test_auto_play_clicks_once_for_finished_recommendation():
+def test_auto_play_logs_pending_move_diagnostics(caplog):
+    class FakeVar:
+        def get(self):
+            return True
+
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    class FakeStatus:
+        def __init__(self):
+            self.messages = []
+
+        def get(self):
+            return self.messages[-1] if self.messages else ""
+
+        def set(self, value):
+            self.messages.append(value)
+
+    intersections = np.zeros((15, 15, 2), dtype=np.float32)
+    intersections[7, 7] = [20, 30]
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.auto_play_enabled_var = FakeVar()
+    app.own_color_var = FakeColorVar()
+    app.auto_played_request_id = None
+    app.auto_play_pending_move = None
+    app.continuous_after_id = object()
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    stones = np.zeros((15, 15), dtype=np.uint8)
+    stones[7, 8] = BLACK
+    app.last_detection_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=intersections,
+        stones=stones,
+    )
+    app.status_var = FakeStatus()
+    app._schedule_fast_redetect = lambda: None
+    app._click_screen_point = lambda point: None
+
+    with caplog.at_level("INFO", logger="app"):
+        app._maybe_auto_play_recommendation({"request_id": 12, "move": (7, 7)})
+
+    assert "auto_play_sync clicked" in caplog.text
+    assert "request_id=12" in caplog.text
+    assert "pending_move=(7, 7)" in caplog.text
+
+
     class FakeVar:
         def get(self):
             return True

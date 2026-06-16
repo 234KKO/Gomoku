@@ -865,6 +865,34 @@ class WuziqiDetectorApp(tk.Tk):
             unknown_mask=getattr(result, "unknown_mask", None),
         )
 
+    def _log_auto_play_sync_tracker(self, stage, result, tracker_update):
+        confidence = getattr(result, "confidence", None)
+        low_confidence_count = 0
+        if confidence is not None:
+            confidence = np.asarray(confidence, dtype=np.float32)
+            if confidence.size:
+                low_confidence_count = int(np.count_nonzero(confidence < VISION_LOW_CONFIDENCE_THRESHOLD))
+        unknown_mask = getattr(result, "unknown_mask", None)
+        unknown_count = 0
+        if unknown_mask is not None:
+            unknown_count = int(np.count_nonzero(unknown_mask))
+        logger.info(
+            "auto_play_sync tracker stage=%s thinking=%s pending_move=%s recommended_move=%s accepted=%s reason=%s relock=%s change=%s move=%s added=%s removed=%s unknown_count=%s low_confidence_count=%s",
+            stage,
+            self.__dict__.get("recommendation_in_progress"),
+            self.__dict__.get("auto_play_pending_move"),
+            self.__dict__.get("recommended_move"),
+            tracker_update.accepted,
+            tracker_update.reason,
+            tracker_update.relock_requested,
+            tracker_update.change.kind,
+            tracker_update.change.move,
+            tracker_update.change.diff.added,
+            tracker_update.change.diff.removed,
+            unknown_count,
+            low_confidence_count,
+        )
+
     def _reset_board_tracker(self):
         self.board_tracker = BoardTracker(stable_move_frames=STABLE_BOARD_MOVE_FRAMES)
 
@@ -1056,6 +1084,7 @@ class WuziqiDetectorApp(tk.Tk):
             pending_move=self.auto_play_pending_move,
             confidence=getattr(result, "confidence", None),
         )
+        self._log_auto_play_sync_tracker("update", result, tracker_update)
         board = tracker_update.board
         change = tracker_update.change
         if not tracker_update.accepted:
@@ -1111,6 +1140,16 @@ class WuziqiDetectorApp(tk.Tk):
             skip_stability=True,
         )
         if not tracker_update.accepted:
+            logger.info(
+                "auto_play_sync fast_move_rejected while_thinking=%s pending_move=%s recommended_move=%s kind=%s reason=%s added=%s removed=%s",
+                while_thinking,
+                self.__dict__.get("auto_play_pending_move"),
+                self.__dict__.get("recommended_move"),
+                tracker_update.change.kind,
+                tracker_update.reason,
+                tracker_update.change.diff.added,
+                tracker_update.change.diff.removed,
+            )
             logger.info(
                 "fast move rejected by tracker while_thinking=%s kind=%s reason=%s added=%s removed=%s",
                 while_thinking,
@@ -1184,11 +1223,15 @@ class WuziqiDetectorApp(tk.Tk):
         if not (0 <= row < board.shape[0] and 0 <= col < board.shape[1]):
             return
         if board[pending_move] == own_color:
+            logger.info("auto_play_sync pending_confirmed move=%s own_color=%s", pending_move, own_color)
             logger.info("auto play move confirmed move=%s", pending_move)
             self.auto_play_pending_move = None
         elif board[pending_move] == opponent_color(own_color):
+            logger.info("auto_play_sync pending_occupied_by_opponent move=%s own_color=%s", pending_move, own_color)
             logger.info("auto play pending move occupied by opponent move=%s", pending_move)
             self.auto_play_pending_move = None
+        else:
+            logger.info("auto_play_sync pending_still_waiting move=%s observed=%s own_color=%s", pending_move, int(board[pending_move]), own_color)
 
     def _retry_pending_auto_play(self, result):
         move = self.__dict__.get("auto_play_pending_move")
@@ -1288,6 +1331,7 @@ class WuziqiDetectorApp(tk.Tk):
             return
 
         tracker_update = self._preview_tracker_update(result, own_color)
+        self._log_auto_play_sync_tracker("thinking", result, tracker_update)
         board = tracker_update.board
         change = tracker_update.change
         if not tracker_update.accepted:
@@ -1963,6 +2007,13 @@ class WuziqiDetectorApp(tk.Tk):
 
         if self.__dict__.get("thinking_visual_untrusted"):
             logger.info(
+                "auto_play_sync recommendation_held request_id=%s reason=%s pending_move=%s board_candidate=%s",
+                result["request_id"],
+                self.__dict__.get("thinking_untrusted_reason"),
+                self.__dict__.get("auto_play_pending_move"),
+                self.__dict__.get("thinking_board_change_candidate"),
+            )
+            logger.info(
                 "recommendation result held until trusted frame request_id=%s reason=%s",
                 result["request_id"],
                 self.__dict__.get("thinking_untrusted_reason"),
@@ -1981,6 +2032,12 @@ class WuziqiDetectorApp(tk.Tk):
             return
 
         if self.__dict__.get("thinking_board_change_candidate") is not None:
+            logger.info(
+                "auto_play_sync recommendation_waiting_board_sync request_id=%s pending_move=%s board_candidate=%s",
+                result["request_id"],
+                self.__dict__.get("auto_play_pending_move"),
+                self.__dict__.get("thinking_board_change_candidate"),
+            )
             logger.info(
                 "recommendation result ignored while board sync is pending request_id=%s",
                 result["request_id"],
@@ -2050,6 +2107,7 @@ class WuziqiDetectorApp(tk.Tk):
 
         self.auto_played_request_id = request_id
         self.auto_play_pending_move = move
+        logger.info("auto_play_sync clicked request_id=%s move=%s point=%s pending_move=%s", request_id, move, point, self.auto_play_pending_move)
         logger.info("auto play clicked request_id=%s move=%s point=%s", request_id, move, point)
         self.status_var.set(f"{self.status_var.get()}\n自动落子：已点击 {point[0]}, {point[1]}")
         # 落子后快速轮询，及时捕捉对方落子，避免 800ms 固定间隔漏帧
