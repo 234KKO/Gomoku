@@ -173,7 +173,7 @@ def _classify_stone(gray_roi: np.ndarray, circle_mask: np.ndarray) -> int:
 
     if dark_ratio > 0.42 and mean_value < 125:
         return 1
-    if bright_ratio > 0.34 and dark_ratio < 0.35 and mean_value > 170:
+    if bright_ratio > 0.26 and dark_ratio < 0.40 and mean_value > 160:
         return 2
     return 0
 

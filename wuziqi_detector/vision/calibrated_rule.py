@@ -26,18 +26,21 @@ class CellEvidence:
     edge_ratio: float
 
     def to_stone(self) -> tuple[int, np.float32]:
-        if self.vivid_ratio > 0.18 and self.vivid_core_ratio >= 0.08:
-            return UNKNOWN, np.float32(0.0)
+        # 优先判定明显的黑白子，避免动画/光标等鲜艳像素被误判为遮挡物
         if self.dark_ratio > 0.42 and self.mean_value < 125.0:
             confidence = min(0.99, 0.70 + float(self.dark_ratio) * 0.35)
             return BLACK, np.float32(confidence)
         if (
-            self.bright_ratio > 0.34
-            and self.dark_ratio < 0.35
-            and self.mean_value > 170.0
+            self.bright_ratio > 0.26
+            and self.dark_ratio < 0.40
+            and self.mean_value > 160.0
         ):
-            confidence = min(0.99, 0.70 + float(self.bright_ratio) * 0.35)
+            confidence = min(0.99, 0.65 + float(self.bright_ratio) * 0.35)
             return WHITE, np.float32(confidence)
+
+        # 仅当黑白子特征不明显时，才按遮挡物/边缘处理
+        if self.vivid_ratio > 0.18 and self.vivid_core_ratio >= 0.08:
+            return UNKNOWN, np.float32(0.0)
         if self.edge_ratio > 0.45:
             return UNKNOWN, np.float32(0.0)
         return EMPTY, np.float32(0.90)
