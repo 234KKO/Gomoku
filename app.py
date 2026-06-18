@@ -45,27 +45,81 @@ from wuziqi_detector.opening_book import (
     load_counter_book_entries,
 )
 from wuziqi_detector.screen_capture import crop_scaled_region, normalize_rect, pil_image_to_bgr, scale_rect
-from wuziqi_detector.vision import VisionEngine, VisionRecorder
+from wuziqi_detector.vision import VisionEngine
 from wuziqi_detector.vision.manual_quad import save_board_quad
-
 
 logger = logging.getLogger(__name__)
 
+# === 鼠标常量 ===
+INPUT_MOUSE = 0
 MOUSEEVENTF_LEFTDOWN = 0x0002
 MOUSEEVENTF_LEFTUP = 0x0004
+HOVER_THEN_CLICK_DELAY_SECONDS = 0.45
+MOUSE_CLICK_HOLD_SECONDS = 0.06
+# ==================
+
+
+class POINT(ctypes.Structure):
+    _fields_ = [
+        ("x", ctypes.c_long),
+        ("y", ctypes.c_long),
+    ]
+
+
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", ctypes.c_long),
+        ("dy", ctypes.c_long),
+        ("mouseData", ctypes.c_ulong),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.c_void_p),
+    ]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", MOUSEINPUT),
+    ]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("value",)
+    _fields_ = [
+        ("type", ctypes.c_ulong),
+        ("value", _INPUT_UNION),
+    ]
+
+CLICK_MODE_OPTIONS = (
+    ("single", "单击落子"),
+    ("double", "双击落子"),
+    ("hover_then_click", "先移到落点，红框后单击"),
+    ("hover_then_double_click", "先移到落点，红框后双击"),
+)
+CLICK_MODE_LABELS = dict(CLICK_MODE_OPTIONS)
+CLICK_MODE_KEYS_BY_LABEL = {label: key for key, label in CLICK_MODE_OPTIONS}
+CLICK_MODE_DISPLAY_VALUES = tuple(label for _key, label in CLICK_MODE_OPTIONS)
+
+# === 引擎 / 游戏逻辑常量（与 UI 无关，删除 UI 代码时请勿动）===
 MAX_POISON_CHECK_CANDIDATES = 3
 MAX_EXPANDED_POISON_CHECK_CANDIDATES = 28
 MIN_POISON_CHECK_TIMEOUT_MS = 1000
 SELF_CHECK_TIMEOUT_MS = 7000
 POISON_CHECK_RESERVE_MS = SELF_CHECK_TIMEOUT_MS + POISON_CHECK_TIMEOUT_MS * 2 + 1000
+TOTAL_THINK_BUDGET_MS = 20000
+ENGINE_THINK_TIMEOUT_MS = 17000
+MATCH_BUDGET_MS = 900000
+# ================================================================
+
+# === UI / 棋盘相关常量 ===
 STABLE_THINKING_CHANGE_FRAMES = 2
 STABLE_BOARD_MOVE_FRAMES = 2
 LEGAL_MOVE_NEIGHBOR_RADIUS = 4
+VISION_LOW_CONFIDENCE_THRESHOLD = 0.55
+# ==========================
+
 BOOK_DIR = Path(__file__).resolve().parent / "data" / "books"
 BOARD_QUAD_PATH = Path(__file__).resolve().parent / "data" / "vision" / "board_quad.json"
-VISION_RECORD_DIR = Path(__file__).resolve().parent / "data" / "vision_sessions"
-VISION_RECORD_ENV_VAR = "WUZIQI_RECORD_VISION"
-VISION_LOW_CONFIDENCE_THRESHOLD = 0.55
 MAIN_BOOK_PATH = BOOK_DIR / "main_book.jsonl"
 COUNTER_BOOK_PATH = BOOK_DIR / "counter_book.jsonl"
 WHITE_OFFBEAT_BOOK_PATH = BOOK_DIR / "white_offbeat_book.jsonl"
@@ -73,8 +127,24 @@ ANTI_BOOK_PATH = BOOK_DIR / "anti_book.jsonl"
 _OPENING_BOOK_CACHE: OpeningBook | None = None
 
 
+def _validate_engine_constants():
+    assert MAX_POISON_CHECK_CANDIDATES >= 1, "MAX_POISON_CHECK_CANDIDATES 缺失或非法"
+    assert MAX_EXPANDED_POISON_CHECK_CANDIDATES >= MAX_POISON_CHECK_CANDIDATES, "常量关系异常"
+    assert POISON_CHECK_RESERVE_MS > SELF_CHECK_TIMEOUT_MS >= MIN_POISON_CHECK_TIMEOUT_MS > 0, "时间常量异常"
+
+
 def _env_flag(name: str) -> bool:
     return os.environ.get(name, "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _click_mode_key(value: str) -> str:
+    if value in CLICK_MODE_LABELS:
+        return value
+    return CLICK_MODE_KEYS_BY_LABEL.get(value, "single")
+
+
+def _click_mode_label(value: str) -> str:
+    return CLICK_MODE_LABELS[_click_mode_key(value)]
 
 
 def _default_opening_book() -> OpeningBook:
@@ -296,16 +366,62 @@ def _anti_book_blocks_move(move_history, move: tuple[int, int] | None) -> bool:
     return _default_opening_book().is_anti_move(move_history, move)
 
 
-def click_screen_point(point):
+def _activate_window_at_point(user32, x, y):
+    if not hasattr(user32, "WindowFromPoint") or not hasattr(user32, "SetForegroundWindow"):
+        return False
+    try:
+        hwnd = user32.WindowFromPoint(POINT(int(x), int(y)))
+        if not hwnd:
+            return False
+        return bool(user32.SetForegroundWindow(hwnd))
+    except Exception as exc:
+        logger.debug("activate target window failed: %s", exc)
+        return False
+
+
+def _send_mouse_button_event(user32, flag):
+    if hasattr(user32, "SendInput"):
+        try:
+            input_event = INPUT()
+            input_event.type = INPUT_MOUSE
+            input_event.mi = MOUSEINPUT(0, 0, 0, flag, 0, None)
+            sent = user32.SendInput(1, ctypes.byref(input_event), ctypes.sizeof(INPUT))
+            if sent == 1:
+                return True
+            logger.debug("SendInput sent unexpected count=%s flag=%s", sent, flag)
+        except Exception as exc:
+            logger.debug("SendInput failed flag=%s error=%s", flag, exc)
+
+    if not hasattr(user32, "mouse_event"):
+        return False
+    user32.mouse_event(flag, 0, 0, 0, 0)
+    return True
+
+
+def click_screen_point(point, double_click=False, hover_then_click=False):
     if point is None:
         return False
     x, y = point
     if os.name != "nt":
         return False
     user32 = ctypes.windll.user32
+    if hover_then_click:
+        activated = _activate_window_at_point(user32, x, y)
+        logger.info("auto click target window activation point=%s activated=%s", point, activated)
     user32.SetCursorPos(int(x), int(y))
-    user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
-    user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    if hover_then_click:
+        time.sleep(HOVER_THEN_CLICK_DELAY_SECONDS)
+    if not _send_mouse_button_event(user32, MOUSEEVENTF_LEFTDOWN):
+        return False
+    time.sleep(MOUSE_CLICK_HOLD_SECONDS)
+    if not _send_mouse_button_event(user32, MOUSEEVENTF_LEFTUP):
+        return False
+    if double_click:
+        if not _send_mouse_button_event(user32, MOUSEEVENTF_LEFTDOWN):
+            return False
+        time.sleep(MOUSE_CLICK_HOLD_SECONDS)
+        if not _send_mouse_button_event(user32, MOUSEEVENTF_LEFTUP):
+            return False
     return True
 
 
@@ -459,6 +575,8 @@ class WuziqiDetectorApp(tk.Tk):
         self.geometry("1180x760")
         self.minsize(960, 620)
 
+        _validate_engine_constants()
+
         self.image_bgr = None
         self.result_image_bgr = None
         self.last_detection_result = None
@@ -466,7 +584,6 @@ class WuziqiDetectorApp(tk.Tk):
         self.locked_board_detection = None
         self.board_tracker = BoardTracker(stable_move_frames=STABLE_BOARD_MOVE_FRAMES)
         self.vision_engine = VisionEngine()
-        self.vision_recorder = VisionRecorder(root_dir=VISION_RECORD_DIR) if _env_flag(VISION_RECORD_ENV_VAR) else None
         self.preview_ref = None
         self.last_selection_screen_size = None
         self.tracked_region_rect = None
@@ -501,8 +618,10 @@ class WuziqiDetectorApp(tk.Tk):
         self.hash_mb_var = tk.StringVar(value="128")
         self.candidate_range_var = tk.StringVar(value="三圈半（推荐）")
         self.own_color_var = tk.StringVar(value="white")
-        self.auto_play_enabled_var = tk.BooleanVar(value=False)
+        self.auto_play_enabled_var = tk.BooleanVar(value=True)
         self.show_result = tk.BooleanVar(value=True)
+        self.click_mode_var = tk.StringVar(value="single")
+        self.click_mode_display_var = tk.StringVar(value=_click_mode_label(self.click_mode_var.get()))
         self.status_var = tk.StringVar(value="请选择一张五子棋棋盘图片。")
 
         self._build_ui()
@@ -540,14 +659,14 @@ class WuziqiDetectorApp(tk.Tk):
         self.open_button.grid(row=1, column=0, sticky="ew", pady=4)
         self.select_button = ttk.Button(sidebar, text="框选屏幕区域", command=self.select_screen_region)
         self.select_button.grid(row=2, column=0, sticky="ew", pady=4)
-        self.calibrate_quad_button = ttk.Button(sidebar, text="标定棋盘四角", command=self.start_board_quad_calibration)
-        self.calibrate_quad_button.grid(row=3, column=0, sticky="ew", pady=4)
         self.detect_button = ttk.Button(sidebar, text="开始检测", command=self.detect_current_image)
-        self.detect_button.grid(row=4, column=0, sticky="ew", pady=4)
+        self.detect_button.grid(row=3, column=0, sticky="ew", pady=4)
         self.stop_button = ttk.Button(sidebar, text="停止持续检测", command=self.stop_continuous_detection, state="disabled")
-        self.stop_button.grid(row=5, column=0, sticky="ew", pady=4)
+        self.stop_button.grid(row=4, column=0, sticky="ew", pady=4)
         self.engine_button = ttk.Button(sidebar, text="选择引擎", command=self.choose_engine)
-        self.engine_button.grid(row=6, column=0, sticky="ew", pady=4)
+        self.engine_button.grid(row=5, column=0, sticky="ew", pady=4)
+        self.rethink_button = ttk.Button(sidebar, text="重新思考", command=self._on_rethink_clicked)
+        self.rethink_button.grid(row=6, column=0, sticky="ew", pady=4)
         ttk.Label(sidebar, text="我方颜色").grid(row=7, column=0, sticky="w", pady=(12, 2))
         self.color_box = ttk.Combobox(
             sidebar,
@@ -559,70 +678,25 @@ class WuziqiDetectorApp(tk.Tk):
         self.color_box.grid(row=8, column=0, sticky="ew", pady=4)
         self.color_box.bind("<<ComboboxSelected>>", lambda _event: self.on_color_changed())
 
-        settings_frame = ttk.LabelFrame(sidebar, text="思考设置", padding=(10, 8))
-        settings_frame.grid(row=9, column=0, sticky="ew", pady=(10, 4))
-        settings_frame.columnconfigure(1, weight=1)
-
-        ttk.Label(settings_frame, text="线程数").grid(row=0, column=0, sticky="w", pady=3)
-        self.thread_spin = ttk.Spinbox(
-            settings_frame,
-            from_=1,
-            to=max(1, (os.cpu_count() or 1) * 2),
-            textvariable=self.thread_count_var,
-            width=8,
-            command=self.on_engine_settings_changed,
-        )
-        self.thread_spin.grid(row=0, column=1, sticky="ew", pady=3)
-        self.thread_spin.bind("<FocusOut>", lambda _event: self.on_engine_settings_changed())
-
-        ttk.Label(settings_frame, text="置换表").grid(row=1, column=0, sticky="w", pady=3)
-        self.hash_box = ttk.Combobox(
-            settings_frame,
-            textvariable=self.hash_mb_var,
-            values=("32", "64", "128", "256", "512"),
-            state="readonly",
-            width=8,
-        )
-        self.hash_box.grid(row=1, column=1, sticky="ew", pady=3)
-        self.hash_box.bind("<<ComboboxSelected>>", lambda _event: self.on_engine_settings_changed())
-
-        ttk.Label(settings_frame, text="选点范围").grid(row=2, column=0, sticky="w", pady=3)
-        self.range_box = ttk.Combobox(
-            settings_frame,
-            textvariable=self.candidate_range_var,
-            values=tuple(CANDIDATE_RANGES.keys()),
-            state="readonly",
-            width=12,
-        )
-        self.range_box.grid(row=2, column=1, sticky="ew", pady=3)
-        self.range_box.bind("<<ComboboxSelected>>", lambda _event: self.on_engine_settings_changed())
+        thinking_frame = ttk.LabelFrame(sidebar, text="思考状态", padding=(10, 8))
+        thinking_frame.grid(row=9, column=0, sticky="ew", pady=(10, 4))
+        thinking_frame.columnconfigure(0, weight=1)
 
         self.thinking_progress = ttk.Progressbar(
-            settings_frame,
+            thinking_frame,
             variable=self.thinking_progress_var,
             maximum=TOTAL_THINK_BUDGET_MS,
             mode="determinate",
         )
-        self.thinking_progress.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 2))
-        ttk.Label(settings_frame, textvariable=self.thinking_status_var, wraplength=205).grid(
-            row=4,
+        self.thinking_progress.grid(row=0, column=0, sticky="ew", pady=(2, 2))
+        ttk.Label(thinking_frame, textvariable=self.thinking_status_var, wraplength=205).grid(
+            row=1,
             column=0,
-            columnspan=2,
             sticky="w",
         )
 
-        ttk.Checkbutton(
-            sidebar,
-            text="显示检测叠加结果",
-            variable=self.show_result,
-            command=self.refresh_preview,
-        ).grid(row=10, column=0, sticky="w", pady=(14, 4))
-        ttk.Checkbutton(
-            sidebar,
-            text="自动落子（需先框选）",
-            variable=self.auto_play_enabled_var,
-            command=self.on_auto_play_changed,
-        ).grid(row=11, column=0, sticky="w", pady=4)
+        self.settings_button = ttk.Button(sidebar, text="设置", command=self._open_settings_dialog)
+        self.settings_button.grid(row=10, column=0, sticky="ew", pady=(8, 4))
 
         ttk.Separator(sidebar).grid(row=12, column=0, sticky="ew", pady=14)
 
@@ -758,9 +832,7 @@ class WuziqiDetectorApp(tk.Tk):
     def _detect_board_state(self, image):
         vision_engine = self.__dict__.get("vision_engine")
         if vision_engine is not None:
-            observation = vision_engine.observe(image)
-            self._maybe_record_vision_observation(image, observation)
-            return self._observation_to_detection_result(observation)
+            return self._observation_to_detection_result(vision_engine.observe(image))
 
         if self.__dict__.get("locked_board_detection") is not None:
             result = sample_board_state(image, self.locked_board_detection)
@@ -772,34 +844,6 @@ class WuziqiDetectorApp(tk.Tk):
         if result.found:
             self.locked_board_detection = result
         return result
-
-    def _maybe_record_vision_observation(self, image, observation):
-        recorder = self.__dict__.get("vision_recorder")
-        if recorder is None:
-            return
-        event = self._vision_record_event(observation)
-        if event is None:
-            return
-        try:
-            recorder.record_observation(image, observation, event=event)
-        except Exception as exc:
-            logger.warning("vision observation recording failed: %s", exc)
-
-    def _vision_record_event(self, observation):
-        if not getattr(observation, "found", False):
-            return "not_found"
-
-        unknown_mask = getattr(observation, "unknown_mask", None)
-        if unknown_mask is not None and np.any(unknown_mask):
-            return "unknown_points"
-
-        confidence = getattr(observation, "confidence", None)
-        if confidence is not None:
-            confidence = np.asarray(confidence, dtype=np.float32)
-            if confidence.size and float(np.min(confidence)) < VISION_LOW_CONFIDENCE_THRESHOLD:
-                return "low_confidence"
-
-        return None
 
     def _observation_to_detection_result(self, observation):
         confidence = getattr(observation, "confidence", None)
@@ -1911,7 +1955,7 @@ class WuziqiDetectorApp(tk.Tk):
                 )
                 if engine_move is not None:
                     engine_source = f"引擎：{Path(engine_path).name}"
-            except Exception as exc:
+            except RuntimeError as exc:
                 logger.exception("engine recommendation failed: %s", exc)
 
         recommendation = tactical_recommendation(board, engine_move=engine_move, own_color=own_color, deadline=deadline)
@@ -2121,7 +2165,17 @@ class WuziqiDetectorApp(tk.Tk):
         return black_count == white_count + 1
 
     def _click_screen_point(self, point):
-        if not click_screen_point(point):
+        click_mode = _click_mode_key(self.click_mode_var.get())
+        double_click = click_mode in {"double", "hover_then_double_click"}
+        hover_then_click = click_mode in {"hover_then_click", "hover_then_double_click"}
+        logger.info(
+            "auto click mode=%s point=%s double_click=%s hover_then_click=%s",
+            click_mode,
+            point,
+            double_click,
+            hover_then_click,
+        )
+        if not click_screen_point(point, double_click=double_click, hover_then_click=hover_then_click):
             raise RuntimeError("当前系统不支持屏幕点击")
 
     def _schedule_fast_redetect(self, delays_ms=(150, 300, 500, 800)):
@@ -2268,20 +2322,129 @@ class WuziqiDetectorApp(tk.Tk):
         logger.info("own color changed own_color=%s", self._own_color())
         self.status_var.set(f"已切换我方：{self._own_color_text()}")
 
+    def _on_rethink_clicked(self):
+        board = self.__dict__.get("previous_board")
+        if board is None:
+            self.status_var.set("未检测到棋盘，请先打开图片或框选区域")
+            return
+        own_color = self._own_color()
+        if not self._is_own_turn(board, own_color):
+            self.status_var.set("当前不是己方回合，无需思考")
+            self.recommendation_note = "等待对方落子"
+            self.recommendation_source = "等待对方落子"
+            self.recommended_move = None
+            self._cancel_recommendation()
+            return
+        self._cancel_recommendation()
+        note = "用户手动触发重新思考"
+        self.recommendation_note = note
+        self._start_recommendation(board, own_color, note, self.move_history)
+        self.status_var.set("已触发重新思考")
+
     def _own_color(self):
         return BLACK if self.own_color_var.get() == "black" else WHITE
 
     def _own_color_text(self):
         return "黑棋（先手）" if self._own_color() == BLACK else "白棋（后手）"
 
+    def _open_settings_dialog(self):
+        dlg = tk.Toplevel(self)
+        dlg.title("设置")
+        dlg.transient(self)
+        dlg.grab_set()
+        dlg.resizable(False, False)
+
+        frame = ttk.Frame(dlg, padding=16)
+        frame.grid(row=0, column=0, sticky="nsew")
+        frame.columnconfigure(1, weight=1)
+
+        ttk.Label(frame, text="我方颜色").grid(row=0, column=0, sticky="w", pady=4)
+        ttk.Combobox(
+            frame,
+            textvariable=self.own_color_var,
+            values=("white", "black"),
+            state="readonly",
+            width=14,
+        ).grid(row=0, column=1, sticky="ew", pady=4, padx=(8, 0))
+
+        ttk.Label(frame, text="线程数").grid(row=1, column=0, sticky="w", pady=4)
+        thread_spin = ttk.Spinbox(
+            frame,
+            from_=1,
+            to=max(1, (os.cpu_count() or 1) * 2),
+            textvariable=self.thread_count_var,
+            width=14,
+            command=self.on_engine_settings_changed,
+        )
+        thread_spin.grid(row=1, column=1, sticky="ew", pady=4, padx=(8, 0))
+        thread_spin.bind("<FocusOut>", lambda _event: self.on_engine_settings_changed())
+
+        ttk.Label(frame, text="置换表 (MB)").grid(row=2, column=0, sticky="w", pady=4)
+        hash_box = ttk.Combobox(
+            frame,
+            textvariable=self.hash_mb_var,
+            values=("32", "64", "128", "256", "512"),
+            state="readonly",
+            width=14,
+        )
+        hash_box.grid(row=2, column=1, sticky="ew", pady=4, padx=(8, 0))
+        hash_box.bind("<<ComboboxSelected>>", lambda _event: self.on_engine_settings_changed())
+
+        ttk.Label(frame, text="选点范围").grid(row=3, column=0, sticky="w", pady=4)
+        range_box = ttk.Combobox(
+            frame,
+            textvariable=self.candidate_range_var,
+            values=tuple(CANDIDATE_RANGES.keys()),
+            state="readonly",
+            width=14,
+        )
+        range_box.grid(row=3, column=1, sticky="ew", pady=4, padx=(8, 0))
+        range_box.bind("<<ComboboxSelected>>", lambda _event: self.on_engine_settings_changed())
+
+        ttk.Label(frame, text="落子方式").grid(row=4, column=0, sticky="w", pady=4)
+        click_mode_box = ttk.Combobox(
+            frame,
+            textvariable=self.click_mode_display_var,
+            values=CLICK_MODE_DISPLAY_VALUES,
+            state="readonly",
+            width=24,
+        )
+        click_mode_box.grid(row=4, column=1, sticky="ew", pady=4, padx=(8, 0))
+        click_mode_box.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: self.click_mode_var.set(_click_mode_key(self.click_mode_display_var.get())),
+        )
+
+        ttk.Checkbutton(
+            frame,
+            text="显示检测叠加结果",
+            variable=self.show_result,
+            command=self.refresh_preview,
+        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 4))
+
+        ttk.Checkbutton(
+            frame,
+            text="自动落子（需先框选）",
+            variable=self.auto_play_enabled_var,
+            command=self.on_auto_play_changed,
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=4)
+
+        ttk.Button(frame, text="关闭", command=dlg.destroy).grid(
+            row=7, column=0, columnspan=2, pady=(12, 0)
+        )
+
+        # Center the dialog over the main window
+        self.update_idletasks()
+        x = self.winfo_x() + (self.winfo_width() // 2) - (dlg.winfo_reqwidth() // 2)
+        y = self.winfo_y() + (self.winfo_height() // 2) - (dlg.winfo_reqheight() // 2)
+        dlg.geometry(f"+{x}+{y}")
+
     def _set_busy(self, busy):
         state = "disabled" if busy else "normal"
         self.open_button.configure(state=state)
         self.select_button.configure(state=state)
-        self.calibrate_quad_button.configure(state=state)
         self.detect_button.configure(state=state)
         self.engine_button.configure(state=state)
-        self.color_box.configure(state="disabled" if busy else "readonly")
         self.configure(cursor="watch" if busy else "")
 
     def on_close(self):

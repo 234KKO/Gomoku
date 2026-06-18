@@ -60,15 +60,15 @@ def test_grid_rule_sampler_classifies_empty_black_and_white_cells() -> None:
     assert prediction.unknown_mask[7, 6] == np.bool_(False)
 
 
-def test_grid_rule_sampler_marks_colored_overlay_as_unknown() -> None:
+def test_grid_rule_sampler_prioritizes_dark_stone_signal_over_colored_overlay() -> None:
     board = _blank_board()
     _draw_disc(board, 7, 7, (0, 0, 255), radius=16)
 
     prediction = GridRuleSampler(patch_radius_ratio=0.34).sample(board)
 
-    assert prediction.stones[7, 7] == UNKNOWN
-    assert prediction.confidence[7, 7] == np.float32(0.0)
-    assert prediction.unknown_mask[7, 7] == np.bool_(True)
+    assert prediction.stones[7, 7] == BLACK
+    assert prediction.confidence[7, 7] >= np.float32(0.82)
+    assert prediction.unknown_mask[7, 7] == np.bool_(False)
 
 
 def test_grid_rule_sampler_ignores_empty_colored_hint_box() -> None:

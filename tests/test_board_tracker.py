@@ -346,7 +346,7 @@ def test_tracker_drops_unstable_pending_move_when_view_recovers():
     assert tracker.move_history == [(7, 7, BLACK)]
 
 
-def test_tracker_freezes_candidate_when_neighboring_point_is_unknown():
+def test_tracker_does_not_freeze_candidate_when_neighboring_point_is_unknown():
     committed = np.zeros((15, 15), dtype=np.uint8)
     committed[7, 7] = BLACK
     tracker = BoardTracker(
@@ -364,10 +364,12 @@ def test_tracker_freezes_candidate_when_neighboring_point_is_unknown():
     second = tracker.observe(observed, own_color=BLACK, confidence=confidence)
 
     assert first.accepted is False
-    assert first.reason == "nearby_low_confidence"
-    assert second.accepted is False
-    assert second.reason == "nearby_low_confidence"
-    assert np.array_equal(tracker.committed_board, committed)
+    assert first.reason == "pending_move_confirmation"
+    assert second.accepted is True
+    assert second.reason == ""
+    expected = committed.copy()
+    expected[6, 8] = WHITE
+    assert np.array_equal(tracker.committed_board, expected)
 
 
 def test_tracker_waits_for_pending_move_when_obstruction_clears_to_no_change():

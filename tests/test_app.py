@@ -212,41 +212,230 @@ def test_detect_board_state_keeps_missing_intersections_unclickable():
     assert screen_point_for_board_move(result, (8, 6), (200, 100, 600, 500)) is None
 
 
-def test_detect_board_state_records_unknown_vision_observation():
-    unknown_mask = np.zeros((15, 15), dtype=bool)
-    unknown_mask[7, 7] = True
-    observation = BoardObservation(
-        found=True,
-        stones=np.zeros((15, 15), dtype=np.uint8),
-        confidence=np.ones((15, 15), dtype=np.float32),
-        unknown_mask=unknown_mask,
-        board_quad=None,
-        frame_id=1,
-        source="unit",
-        intersections=None,
-    )
+def test_settings_dialog_exposes_click_mode_switch():
+    labels = []
+    radio_buttons = []
+    combo_boxes = []
 
-    class FakeVisionEngine:
-        def observe(self, image):
-            return observation
+    class FakeWidget:
+        def __init__(self, *_args, **_kwargs):
+            pass
 
-    class FakeRecorder:
-        def __init__(self):
-            self.calls = []
+        def grid(self, *_args, **_kwargs):
+            pass
 
-        def record_observation(self, frame, observed, event):
-            self.calls.append((frame.copy(), observed, event))
+        def bind(self, *_args, **_kwargs):
+            pass
+
+        def columnconfigure(self, *_args, **_kwargs):
+            pass
+
+    class FakeDialog(FakeWidget):
+        def title(self, _value):
+            pass
+
+        def transient(self, _parent):
+            pass
+
+        def grab_set(self):
+            pass
+
+        def resizable(self, *_args):
+            pass
+
+        def winfo_reqwidth(self):
+            return 240
+
+        def winfo_reqheight(self):
+            return 180
+
+        def geometry(self, _value):
+            pass
+
+        def destroy(self):
+            pass
+
+    class FakeLabel(FakeWidget):
+        def __init__(self, *_args, **kwargs):
+            labels.append(kwargs.get("text"))
+            super().__init__(*_args, **kwargs)
+
+    class FakeRadioButton(FakeWidget):
+        def __init__(self, *_args, **kwargs):
+            radio_buttons.append(kwargs)
+            super().__init__(*_args, **kwargs)
+
+    class FakeCombobox(FakeWidget):
+        def __init__(self, *_args, **kwargs):
+            combo_boxes.append(kwargs)
+            super().__init__(*_args, **kwargs)
 
     app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
-    app.vision_engine = FakeVisionEngine()
-    app.vision_recorder = FakeRecorder()
-    frame = np.zeros((30, 30, 3), dtype=np.uint8)
+    app.own_color_var = object()
+    app.thread_count_var = object()
+    app.hash_mb_var = object()
+    app.candidate_range_var = object()
+    app.click_mode_var = object()
+    app.click_mode_display_var = object()
+    app.show_result = object()
+    app.auto_play_enabled_var = object()
+    app.on_engine_settings_changed = lambda: None
+    app.refresh_preview = lambda: None
+    app.on_auto_play_changed = lambda: None
+    app.update_idletasks = lambda: None
+    app.winfo_x = lambda: 10
+    app.winfo_y = lambda: 20
+    app.winfo_width = lambda: 800
+    app.winfo_height = lambda: 600
 
-    app._detect_board_state(frame)
+    with (
+        patch.object(app_module.tk, "Toplevel", FakeDialog),
+        patch.object(app_module.ttk, "Frame", FakeWidget),
+        patch.object(app_module.ttk, "Label", FakeLabel),
+        patch.object(app_module.ttk, "Combobox", FakeCombobox),
+        patch.object(app_module.ttk, "Spinbox", FakeWidget),
+        patch.object(app_module.ttk, "Checkbutton", FakeWidget),
+        patch.object(app_module.ttk, "Radiobutton", FakeRadioButton),
+        patch.object(app_module.ttk, "Button", FakeWidget),
+    ):
+        app._open_settings_dialog()
 
-    assert len(app.vision_recorder.calls) == 1
-    assert app.vision_recorder.calls[0][1] is observation
-    assert app.vision_recorder.calls[0][2] == "unknown_points"
+    click_mode_buttons = [
+        kwargs for kwargs in radio_buttons if kwargs.get("variable") is app.click_mode_var
+    ]
+    click_mode_boxes = [
+        kwargs for kwargs in combo_boxes if kwargs.get("textvariable") is app.click_mode_display_var
+    ]
+    assert "落子方式" in labels
+    assert click_mode_buttons == []
+    assert len(click_mode_boxes) == 1
+    assert click_mode_boxes[0].get("state") == "readonly"
+    assert click_mode_boxes[0].get("values") == (
+        "单击落子",
+        "双击落子",
+        "先移到落点，红框后单击",
+        "先移到落点，红框后双击",
+    )
+
+
+def test_click_screen_point_uses_selected_click_mode():
+    class FakeVar:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+    calls = []
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+
+    def fake_click(point, double_click=False, hover_then_click=False):
+        calls.append((point, double_click, hover_then_click))
+        return True
+
+    with patch.object(app_module, "click_screen_point", fake_click):
+        app.click_mode_var = FakeVar("single")
+        app._click_screen_point((100, 200))
+        app.click_mode_var = FakeVar("double")
+        app._click_screen_point((120, 240))
+        app.click_mode_var = FakeVar("hover_then_click")
+        app._click_screen_point((140, 260))
+        app.click_mode_var = FakeVar("hover_then_double_click")
+        app._click_screen_point((160, 280))
+
+    assert calls == [
+        ((100, 200), False, False),
+        ((120, 240), True, False),
+        ((140, 260), False, True),
+        ((160, 280), True, True),
+    ]
+
+
+def test_click_screen_point_logs_selected_click_mode(caplog):
+    caplog.set_level(app_module.logging.INFO, logger=app_module.__name__)
+
+    class FakeVar:
+        def get(self):
+            return "hover_then_click"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.click_mode_var = FakeVar()
+
+    with patch.object(app_module, "click_screen_point", lambda *_args, **_kwargs: True):
+        app._click_screen_point((140, 260))
+
+    assert "auto click mode=hover_then_click point=(140, 260)" in caplog.text
+
+
+def test_click_screen_point_hover_then_click_activates_target_and_uses_send_input():
+    events = []
+
+    class FakeUser32:
+        def WindowFromPoint(self, point):
+            events.append(("window_from_point", point.x, point.y))
+            return 321
+
+        def SetForegroundWindow(self, hwnd):
+            events.append(("foreground", hwnd))
+            return True
+
+        def SetCursorPos(self, x, y):
+            events.append(("move", x, y))
+
+        def SendInput(self, count, _inputs, _size):
+            events.append(("send_input", count))
+            return count
+
+        def mouse_event(self, flag, _dx, _dy, _data, _extra):
+            events.append(("mouse", flag))
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(app_module.os, "name", "nt"),
+        patch.object(app_module.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(app_module.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert app_module.click_screen_point((100, 200), hover_then_click=True)
+
+    assert events == [
+        ("window_from_point", 100, 200),
+        ("foreground", 321),
+        ("move", 100, 200),
+        ("sleep", 0.45),
+        ("send_input", 1),
+        ("sleep", 0.06),
+        ("send_input", 1),
+    ]
+
+
+def test_click_screen_point_falls_back_to_mouse_event_when_send_input_is_unavailable():
+    events = []
+
+    class FakeUser32:
+        def SetCursorPos(self, x, y):
+            events.append(("move", x, y))
+
+        def mouse_event(self, flag, _dx, _dy, _data, _extra):
+            events.append(("mouse", flag))
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(app_module.os, "name", "nt"),
+        patch.object(app_module.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(app_module.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert app_module.click_screen_point((100, 200))
+
+    assert events == [
+        ("move", 100, 200),
+        ("mouse", app_module.MOUSEEVENTF_LEFTDOWN),
+        ("sleep", 0.06),
+        ("mouse", app_module.MOUSEEVENTF_LEFTUP),
+    ]
 
 
 def test_auto_play_logs_pending_move_diagnostics(caplog):
@@ -2372,3 +2561,20 @@ def test_compute_recommendation_rechecks_final_tactical_replacement_for_poison()
 
     assert engine_move == (9, 5)
     assert move == (9, 5)
+
+
+def test_engine_constants_exist_and_sane():
+    from app import (
+        ENGINE_THINK_TIMEOUT_MS,
+        MAX_EXPANDED_POISON_CHECK_CANDIDATES,
+        MAX_POISON_CHECK_CANDIDATES,
+        MIN_POISON_CHECK_TIMEOUT_MS,
+        POISON_CHECK_RESERVE_MS,
+        SELF_CHECK_TIMEOUT_MS,
+        TOTAL_THINK_BUDGET_MS,
+    )
+
+    assert MAX_POISON_CHECK_CANDIDATES >= 1
+    assert MAX_EXPANDED_POISON_CHECK_CANDIDATES >= MAX_POISON_CHECK_CANDIDATES
+    assert POISON_CHECK_RESERVE_MS > SELF_CHECK_TIMEOUT_MS >= MIN_POISON_CHECK_TIMEOUT_MS > 0
+    assert TOTAL_THINK_BUDGET_MS >= ENGINE_THINK_TIMEOUT_MS > 0
