@@ -287,7 +287,7 @@ def _anti_book_blocks_move(move_history, move: tuple[int, int] | None) -> bool:
     return _default_opening_book().is_anti_move(move_history, move)
 
 
-def click_screen_point(point):
+def click_screen_point(point, double_click=False):
     if point is None:
         return False
     x, y = point
@@ -297,6 +297,9 @@ def click_screen_point(point):
     user32.SetCursorPos(int(x), int(y))
     user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
     user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+    if double_click:
+        user32.mouse_event(MOUSEEVENTF_LEFTDOWN, 0, 0, 0, 0)
+        user32.mouse_event(MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
     return True
 
 
@@ -492,6 +495,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.own_color_var = tk.StringVar(value="white")
         self.auto_play_enabled_var = tk.BooleanVar(value=False)
         self.show_result = tk.BooleanVar(value=True)
+        self.click_mode_var = tk.StringVar(value="单击落子")
         self.status_var = tk.StringVar(value="请选择一张五子棋棋盘图片。")
 
         self._build_ui()
@@ -570,15 +574,25 @@ class WuziqiDetectorApp(tk.Tk):
         self.range_box.grid(row=2, column=1, sticky="ew", pady=3)
         self.range_box.bind("<<ComboboxSelected>>", lambda _event: self.on_engine_settings_changed())
 
+        ttk.Label(settings_frame, text="落子方式").grid(row=3, column=0, sticky="w", pady=3)
+        self.click_mode_box = ttk.Combobox(
+            settings_frame,
+            textvariable=self.click_mode_var,
+            values=("单击落子", "双击落子"),
+            state="readonly",
+            width=12,
+        )
+        self.click_mode_box.grid(row=3, column=1, sticky="ew", pady=3)
+
         self.thinking_progress = ttk.Progressbar(
             settings_frame,
             variable=self.thinking_progress_var,
             maximum=TOTAL_THINK_BUDGET_MS,
             mode="determinate",
         )
-        self.thinking_progress.grid(row=3, column=0, columnspan=2, sticky="ew", pady=(8, 2))
+        self.thinking_progress.grid(row=4, column=0, columnspan=2, sticky="ew", pady=(8, 2))
         ttk.Label(settings_frame, textvariable=self.thinking_status_var, wraplength=205).grid(
-            row=4,
+            row=5,
             column=0,
             columnspan=2,
             sticky="w",
@@ -1848,7 +1862,8 @@ class WuziqiDetectorApp(tk.Tk):
         return black_count == white_count + 1
 
     def _click_screen_point(self, point):
-        if not click_screen_point(point):
+        double_click = self.click_mode_var.get() in {"double", "双击落子"}
+        if not click_screen_point(point, double_click=double_click):
             raise RuntimeError("当前系统不支持屏幕点击")
 
     def _schedule_fast_redetect(self, delays_ms=(150, 300, 500, 800)):

@@ -139,6 +139,30 @@ def test_detect_board_state_keeps_missing_intersections_unclickable():
     assert screen_point_for_board_move(result, (8, 6), (200, 100, 600, 500)) is None
 
 
+def test_click_screen_point_uses_selected_click_mode():
+    class FakeVar:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+    calls = []
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+
+    def fake_click(point, double_click=False):
+        calls.append((point, double_click))
+        return True
+
+    with patch.object(app_module, "click_screen_point", fake_click):
+        app.click_mode_var = FakeVar("single")
+        app._click_screen_point((100, 200))
+        app.click_mode_var = FakeVar("double")
+        app._click_screen_point((120, 240))
+
+    assert calls == [((100, 200), False), ((120, 240), True)]
+
+
 def test_auto_play_clicks_once_for_finished_recommendation():
     class FakeVar:
         def get(self):
