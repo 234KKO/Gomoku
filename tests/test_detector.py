@@ -175,6 +175,21 @@ def test_sample_board_state_marks_colored_obstruction_unknown():
     assert result.stones[7, 7] == UNKNOWN_STONE
 
 
+def test_sample_board_state_ignores_empty_colored_hint_box():
+    image, margin, end = make_synthetic_board()
+    reference = detect_board(image)
+    step = (end - margin) // 14
+    center = (margin + 7 * step, margin + 7 * step)
+    cv2.rectangle(image, (center[0] - 16, center[1] - 16), (center[0] + 16, center[1] + 16), (0, 0, 255), 3, cv2.LINE_AA)
+    cv2.rectangle(image, (center[0] + step - 16, center[1] - step - 16), (center[0] + step + 16, center[1] - step + 16), (40, 180, 40), 3, cv2.LINE_AA)
+
+    result = sample_board_state(image, reference)
+
+    assert result.stones[7, 7] == 0
+    assert result.stones[6, 8] == 0
+    assert int(np.count_nonzero(result.stones == UNKNOWN_STONE)) == 0
+
+
 def test_draw_detection_does_not_render_unknown_points_as_stones():
     image = np.zeros((120, 120, 3), dtype=np.uint8)
     lines = [float(10 + index * 7) for index in range(15)]

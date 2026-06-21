@@ -85,7 +85,8 @@ class FakeBackend:
 def test_vision_engine_delegates_to_backend():
     frame = np.zeros((20, 20, 3), dtype=np.uint8)
     backend = FakeBackend()
-    engine = VisionEngine(backend=backend)
+    engine = VisionEngine()
+    engine.backend = backend
 
     observation = engine.observe(frame)
 

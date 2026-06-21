@@ -491,3 +491,10 @@ wuziqi_detector/vision/
 - 第一版模型需要真实样本迭代。
 
 整体判断：如果目标只是临时能用，继续修 OpenCV 更快；如果目标是长期可靠并支持后续功能，应以视觉模型为主线重构。
+
+## 12. Current implementation status
+
+- Phase 1 is the default runtime path when `data/vision/board_quad.json` exists: the app warps the saved quad to a normalized board and samples the 15x15 state with calibrated rules.
+- Phase 3 remains opt-in. Set `WUZIQI_USE_ONNX_VISION=1` to try `models/vision/board_state_patch_v1.onnx`; failures fall back to calibrated rules before legacy OpenCV.
+- Phase 2 data capture is available with `WUZIQI_RECORD_VISION=1`. The app records only difficult observations (`not_found`, `unknown_points`, `low_confidence`) into `data/vision_sessions/`.
+- Export recorded sessions with `python -m wuziqi_detector.vision.dataset_export --root data\vision_sessions --output data\vision\training_manifest.jsonl`.

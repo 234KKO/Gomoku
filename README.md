@@ -73,7 +73,9 @@ models/vision/board_state_patch_v1.onnx
 data/vision/board_quad.json
 ```
 
-If both files exist, the vision layer uses the ONNX patch backend. If either file is missing, or the model cannot be loaded, the app falls back to the legacy OpenCV backend. Before using the model path, select the board region and use "标定棋盘四角" to save `data/vision/board_quad.json`.
+If `data/vision/board_quad.json` exists, the app uses the calibrated rule backend by default. The ONNX patch backend is opt-in: set `WUZIQI_USE_ONNX_VISION=1` before starting the app. If ONNX is enabled but the model cannot be loaded, the app falls back to calibrated rules, then to the legacy OpenCV backend. Before using either calibrated backend, select the board region and use "标定棋盘四角" to save `data/vision/board_quad.json`.
+
+The ONNX backend is experimental and opt-in. The recommended default path for the current stable desktop workflow is calibrated rule vision from a saved board quad, with legacy OpenCV as fallback. State synchronization, obstruction handling, and auto-play safety are backend-agnostic and consume the unified board observation output.
 
 The current ONNX wrapper expects `float32 [225, 48, 48, 3]` BGR patches in `0-1`, and model output `[225, 4]` with classes `empty / black / white / unknown`.
 ## Minimal patch-model training
@@ -94,3 +96,15 @@ models/vision/training_report.json
 ```
 
 The first model is only a closed-loop artifact unless the training report has enough examples for every class. If `white` or `black` has very few samples, the model is expected to output many `unknown` points. Collect more real screenshots and correct weak labels before trusting ONNX for automatic play.
+
+## Vision data collection
+
+Set `WUZIQI_RECORD_VISION=1` before starting the app to passively save difficult frames under `data/vision_sessions/`. The recorder captures only `not_found`, `unknown_points`, and `low_confidence` observations, including the raw frame, normalized board image, stones, confidence, unknown mask, and board quad.
+
+Export collected sessions into a review/training manifest:
+
+```powershell
+python -m wuziqi_detector.vision.dataset_export --root data\vision_sessions --output data\vision\training_manifest.jsonl
+```
+
+The manifest keeps `image` and `stones` fields for training, plus `frame`, `event`, `confidence`, `unknown_mask`, and `board_quad` for manual review. Add `--include-unlabeled` to also export `not_found` frames without stones.

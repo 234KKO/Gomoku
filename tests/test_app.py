@@ -9,6 +9,7 @@ from wuziqi_detector.detector import BoardDetectionResult
 from wuziqi_detector.engine import EngineAnalysis, EngineLine, EngineSettings
 from wuziqi_detector.game_logic import BLACK, EMPTY, WHITE, TacticalRecommendation
 from wuziqi_detector.opening_book import AntiBookEntry, BookEntry, OpeningBook, code_to_move, sequence_to_moves
+from wuziqi_detector.vision.manual_quad import load_board_quad
 from wuziqi_detector.vision.observation import BoardObservation
 
 
@@ -60,6 +61,78 @@ def test_cancel_recommendation_closes_running_engine_session():
     assert app.pending_recommendation is None
     assert app.recommendation_in_progress is False
     assert app.recommendation_request_id == 8
+
+
+def test_cancel_recommendation_clears_visual_trust_and_held_result():
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.pending_recommendation = ("pending",)
+    app.thinking_board_change_candidate = ("candidate", 1)
+    app.thinking_visual_untrusted = True
+    app.thinking_untrusted_reason = "waiting_pending_move"
+    app.pending_finished_recommendation = {"request_id": 7}
+    app.thinking_board_snapshot = np.zeros((15, 15), dtype=np.uint8)
+    app.recommendation_in_progress = False
+    app._persistent_engine = None
+
+    app._cancel_recommendation()
+
+    assert app.pending_recommendation is None
+    assert app.thinking_board_change_candidate is None
+    assert app.thinking_visual_untrusted is False
+    assert app.thinking_untrusted_reason is None
+    assert app.pending_finished_recommendation is None
+    assert app.thinking_board_snapshot is None
+
+
+def test_app_initializes_thinking_visual_trust_state():
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+
+    app._init_thinking_visual_trust_state()
+
+    assert app.thinking_visual_untrusted is False
+    assert app.thinking_untrusted_reason is None
+    assert app.pending_finished_recommendation is None
+    assert app.thinking_board_snapshot is None
+
+
+def test_start_recommendation_resets_visual_trust_and_snapshots_board():
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    app.recommendation_in_progress = False
+    app.recommendation_request_id = 4
+    app.engine_path = None
+    app.recommendation_results = None
+    app.thinking_visual_untrusted = True
+    app.thinking_untrusted_reason = "low_confidence_added_stone"
+    app.pending_finished_recommendation = {"request_id": 4, "move": (8, 8)}
+    app.thinking_board_snapshot = None
+    app.candidate_moves = [(8, 8)]
+    app.engine_analysis = object()
+    app.recommended_move = (8, 8)
+    app.refresh_preview = lambda: None
+    app._engine_settings = lambda: EngineSettings()
+    app._start_thinking_progress = lambda: None
+
+    started = []
+
+    class FakeThread:
+        def __init__(self, target, args, daemon):
+            started.append((target, args, daemon))
+
+        def start(self):
+            started.append("started")
+
+    with patch.object(app_module.threading, "Thread", FakeThread):
+        app._start_recommendation(board, BLACK, "test", [(7, 7, BLACK)])
+
+    assert app.thinking_visual_untrusted is False
+    assert app.thinking_untrusted_reason is None
+    assert app.pending_finished_recommendation is None
+    assert np.array_equal(app.thinking_board_snapshot, board)
+
+    board[7, 7] = EMPTY
+    assert app.thinking_board_snapshot[7, 7] == BLACK
 
 
 def test_app_does_not_expose_auto_color_detection_api():
@@ -139,6 +212,112 @@ def test_detect_board_state_keeps_missing_intersections_unclickable():
     assert screen_point_for_board_move(result, (8, 6), (200, 100, 600, 500)) is None
 
 
+def test_settings_dialog_exposes_click_mode_switch():
+    labels = []
+    radio_buttons = []
+    combo_boxes = []
+
+    class FakeWidget:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        def grid(self, *_args, **_kwargs):
+            pass
+
+        def bind(self, *_args, **_kwargs):
+            pass
+
+        def columnconfigure(self, *_args, **_kwargs):
+            pass
+
+    class FakeDialog(FakeWidget):
+        def title(self, _value):
+            pass
+
+        def transient(self, _parent):
+            pass
+
+        def grab_set(self):
+            pass
+
+        def resizable(self, *_args):
+            pass
+
+        def winfo_reqwidth(self):
+            return 240
+
+        def winfo_reqheight(self):
+            return 180
+
+        def geometry(self, _value):
+            pass
+
+        def destroy(self):
+            pass
+
+    class FakeLabel(FakeWidget):
+        def __init__(self, *_args, **kwargs):
+            labels.append(kwargs.get("text"))
+            super().__init__(*_args, **kwargs)
+
+    class FakeRadioButton(FakeWidget):
+        def __init__(self, *_args, **kwargs):
+            radio_buttons.append(kwargs)
+            super().__init__(*_args, **kwargs)
+
+    class FakeCombobox(FakeWidget):
+        def __init__(self, *_args, **kwargs):
+            combo_boxes.append(kwargs)
+            super().__init__(*_args, **kwargs)
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = object()
+    app.thread_count_var = object()
+    app.hash_mb_var = object()
+    app.candidate_range_var = object()
+    app.click_mode_var = object()
+    app.click_mode_display_var = object()
+    app.show_result = object()
+    app.auto_play_enabled_var = object()
+    app.on_engine_settings_changed = lambda: None
+    app.refresh_preview = lambda: None
+    app.on_auto_play_changed = lambda: None
+    app.update_idletasks = lambda: None
+    app.winfo_x = lambda: 10
+    app.winfo_y = lambda: 20
+    app.winfo_width = lambda: 800
+    app.winfo_height = lambda: 600
+
+    with (
+        patch.object(app_module.tk, "Toplevel", FakeDialog),
+        patch.object(app_module.ttk, "Frame", FakeWidget),
+        patch.object(app_module.ttk, "Label", FakeLabel),
+        patch.object(app_module.ttk, "Combobox", FakeCombobox),
+        patch.object(app_module.ttk, "Spinbox", FakeWidget),
+        patch.object(app_module.ttk, "Checkbutton", FakeWidget),
+        patch.object(app_module.ttk, "Radiobutton", FakeRadioButton),
+        patch.object(app_module.ttk, "Button", FakeWidget),
+    ):
+        app._open_settings_dialog()
+
+    click_mode_buttons = [
+        kwargs for kwargs in radio_buttons if kwargs.get("variable") is app.click_mode_var
+    ]
+    click_mode_boxes = [
+        kwargs for kwargs in combo_boxes if kwargs.get("textvariable") is app.click_mode_display_var
+    ]
+    assert "落子方式" in labels
+    assert click_mode_buttons == []
+    assert len(click_mode_boxes) == 1
+    assert click_mode_boxes[0].get("state") == "readonly"
+    assert click_mode_boxes[0].get("values") == (
+        "单击落子",
+        "双击落子",
+        "先移到落点，红框后单击",
+        "先移到落点，红框后双击",
+    )
+
+
 def test_click_screen_point_uses_selected_click_mode():
     class FakeVar:
         def __init__(self, value):
@@ -150,8 +329,8 @@ def test_click_screen_point_uses_selected_click_mode():
     calls = []
     app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
 
-    def fake_click(point, double_click=False):
-        calls.append((point, double_click))
+    def fake_click(point, double_click=False, hover_then_click=False):
+        calls.append((point, double_click, hover_then_click))
         return True
 
     with patch.object(app_module, "click_screen_point", fake_click):
@@ -159,8 +338,153 @@ def test_click_screen_point_uses_selected_click_mode():
         app._click_screen_point((100, 200))
         app.click_mode_var = FakeVar("double")
         app._click_screen_point((120, 240))
+        app.click_mode_var = FakeVar("hover_then_click")
+        app._click_screen_point((140, 260))
+        app.click_mode_var = FakeVar("hover_then_double_click")
+        app._click_screen_point((160, 280))
 
-    assert calls == [((100, 200), False), ((120, 240), True)]
+    assert calls == [
+        ((100, 200), False, False),
+        ((120, 240), True, False),
+        ((140, 260), False, True),
+        ((160, 280), True, True),
+    ]
+
+
+def test_click_screen_point_logs_selected_click_mode(caplog):
+    caplog.set_level(app_module.logging.INFO, logger=app_module.__name__)
+
+    class FakeVar:
+        def get(self):
+            return "hover_then_click"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.click_mode_var = FakeVar()
+
+    with patch.object(app_module, "click_screen_point", lambda *_args, **_kwargs: True):
+        app._click_screen_point((140, 260))
+
+    assert "auto click mode=hover_then_click point=(140, 260)" in caplog.text
+
+
+def test_click_screen_point_hover_then_click_activates_target_and_uses_send_input():
+    events = []
+
+    class FakeUser32:
+        def WindowFromPoint(self, point):
+            events.append(("window_from_point", point.x, point.y))
+            return 321
+
+        def SetForegroundWindow(self, hwnd):
+            events.append(("foreground", hwnd))
+            return True
+
+        def SetCursorPos(self, x, y):
+            events.append(("move", x, y))
+
+        def SendInput(self, count, _inputs, _size):
+            events.append(("send_input", count))
+            return count
+
+        def mouse_event(self, flag, _dx, _dy, _data, _extra):
+            events.append(("mouse", flag))
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(app_module.os, "name", "nt"),
+        patch.object(app_module.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(app_module.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert app_module.click_screen_point((100, 200), hover_then_click=True)
+
+    assert events == [
+        ("window_from_point", 100, 200),
+        ("foreground", 321),
+        ("move", 100, 200),
+        ("sleep", 0.45),
+        ("send_input", 1),
+        ("sleep", 0.06),
+        ("send_input", 1),
+    ]
+
+
+def test_click_screen_point_falls_back_to_mouse_event_when_send_input_is_unavailable():
+    events = []
+
+    class FakeUser32:
+        def SetCursorPos(self, x, y):
+            events.append(("move", x, y))
+
+        def mouse_event(self, flag, _dx, _dy, _data, _extra):
+            events.append(("mouse", flag))
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(app_module.os, "name", "nt"),
+        patch.object(app_module.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(app_module.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert app_module.click_screen_point((100, 200))
+
+    assert events == [
+        ("move", 100, 200),
+        ("mouse", app_module.MOUSEEVENTF_LEFTDOWN),
+        ("sleep", 0.06),
+        ("mouse", app_module.MOUSEEVENTF_LEFTUP),
+    ]
+
+
+def test_auto_play_logs_pending_move_diagnostics(caplog):
+    class FakeVar:
+        def get(self):
+            return True
+
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    class FakeStatus:
+        def __init__(self):
+            self.messages = []
+
+        def get(self):
+            return self.messages[-1] if self.messages else ""
+
+        def set(self, value):
+            self.messages.append(value)
+
+    intersections = np.zeros((15, 15, 2), dtype=np.float32)
+    intersections[7, 7] = [20, 30]
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.auto_play_enabled_var = FakeVar()
+    app.own_color_var = FakeColorVar()
+    app.auto_played_request_id = None
+    app.auto_play_pending_move = None
+    app.continuous_after_id = object()
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    stones = np.zeros((15, 15), dtype=np.uint8)
+    stones[7, 8] = BLACK
+    app.last_detection_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=intersections,
+        stones=stones,
+    )
+    app.status_var = FakeStatus()
+    app._schedule_fast_redetect = lambda: None
+    app._click_screen_point = lambda point: None
+
+    with caplog.at_level("INFO", logger="app"):
+        app._maybe_auto_play_recommendation({"request_id": 12, "move": (7, 7)})
+
+    assert "auto_play_sync clicked" in caplog.text
+    assert "request_id=12" in caplog.text
+    assert "pending_move=(7, 7)" in caplog.text
 
 
 def test_auto_play_clicks_once_for_finished_recommendation():
@@ -356,9 +680,396 @@ def test_update_recommendation_releases_pending_move_when_opponent_occupies_it()
 
     app._update_recommendation(result)
 
+    assert app.auto_play_pending_move == (7, 7)
+    assert started == []
+
+    app._update_recommendation(result)
+
     assert app.auto_play_pending_move is None
     assert started
     assert started[-1][1] == WHITE
+
+
+def test_update_recommendation_waits_for_stable_move_before_sync():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = None
+    app.recommendation_in_progress = False
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    started = []
+    app._start_recommendation = lambda next_board, own_color, note, move_history: started.append(
+        (next_board.copy(), own_color, note, list(move_history))
+    )
+
+    observed = board.copy()
+    observed[6, 8] = WHITE
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=observed,
+    )
+
+    app._update_recommendation(result)
+
+    assert started == []
+    assert np.array_equal(app.previous_board, board)
+    assert app.move_history == [(7, 7, BLACK)]
+    assert app.board_tracker.pending_move_frames == 1
+
+    app._update_recommendation(result)
+
+    assert len(started) == 1
+    assert np.array_equal(app.previous_board, observed)
+    assert app.move_history == [(7, 7, BLACK), (6, 8, WHITE)]
+    assert started[0][1] == BLACK
+
+
+def test_update_recommendation_fast_syncs_single_manual_move():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = None
+    app.recommendation_in_progress = False
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    started = []
+    app._start_recommendation = lambda next_board, own_color, note, move_history: started.append(
+        (next_board.copy(), own_color, note, list(move_history))
+    )
+
+    observed = board.copy()
+    observed[6, 8] = WHITE
+    confidence = np.ones((15, 15), dtype=np.float32)
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=observed,
+        confidence=confidence,
+    )
+
+    app._update_recommendation(result)
+
+    assert len(started) == 1
+    assert np.array_equal(app.previous_board, observed)
+    assert app.move_history == [(7, 7, BLACK), (6, 8, WHITE)]
+    assert started[0][1] == BLACK
+
+
+def test_update_recommendation_resets_vision_lock_on_relock_requested():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in [
+        (7, 7, BLACK),
+        (7, 8, WHITE),
+        (6, 8, BLACK),
+        (8, 8, WHITE),
+        (6, 7, BLACK),
+    ]:
+        board[row, col] = stone
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK), (8, 8, WHITE), (6, 7, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, relock_after_obstructed=1, stable_move_frames=2)
+    app.recommended_move = None
+    app.recommendation_in_progress = False
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.locked_board_detection = object()
+    started = []
+
+    def fake_start_recommendation(next_board, own_color, note, move_history):
+        app.recommendation_in_progress = True
+        started.append((next_board.copy(), own_color, note, list(move_history)))
+
+    app._start_recommendation = fake_start_recommendation
+
+    reset_calls = []
+
+    class FakeVisionEngine:
+        def reset_lock(self):
+            reset_calls.append(True)
+
+    app.vision_engine = FakeVisionEngine()
+
+    obstructed = np.full((15, 15), BLACK, dtype=np.uint8)
+    obstructed_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=obstructed,
+    )
+
+    app._update_recommendation(obstructed_result)
+
+    assert len(reset_calls) == 1
+
+
+def test_update_recommendation_recovers_opponent_move_after_removed_stone_occlusion():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    board[7, 8] = WHITE
+    board[6, 8] = BLACK
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = None
+    app.recommendation_in_progress = False
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.thinking_board_change_candidate = None
+    app.pending_finished_recommendation = None
+    app.thinking_board_snapshot = None
+    app.thinking_visual_untrusted = False
+    app.thinking_untrusted_reason = None
+    app.locked_board_detection = object()
+    started = []
+
+    def fake_start_recommendation(next_board, own_color, note, move_history):
+        app.recommendation_in_progress = True
+        started.append((next_board.copy(), own_color, note, list(move_history)))
+
+    app._start_recommendation = fake_start_recommendation
+
+    obstructed = board.copy()
+    obstructed[6, 8] = EMPTY
+    low_confidence = np.ones((15, 15), dtype=np.float32)
+    low_confidence[6, 8] = 0.30
+    obstructed_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=obstructed,
+        confidence=low_confidence,
+    )
+
+    app._update_recommendation(obstructed_result)
+
+    assert started == []
+    assert np.array_equal(app.previous_board, board)
+    assert app.move_history == [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK)]
+
+    recovered = board.copy()
+    recovered[8, 8] = WHITE
+    recovered_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=recovered,
+        confidence=np.ones((15, 15), dtype=np.float32),
+    )
+
+    app._update_recommendation(recovered_result)
+
+    assert len(started) == 1
+    assert np.array_equal(app.previous_board, recovered)
+    assert app.move_history == [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK), (8, 8, WHITE)]
+    assert np.array_equal(started[0][0], recovered)
+    assert started[0][1] == BLACK
+
+
+def test_update_recommendation_retries_pending_auto_move_when_view_recovers_without_it():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    board[7, 8] = WHITE
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = (6, 8)
+    app.auto_play_pending_move = (6, 8)
+    app.auto_played_request_id = 4
+    app.recommendation_in_progress = False
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    intersections = np.zeros((15, 15, 2), dtype=np.float32)
+    intersections[6, 8] = [40, 50]
+    app.last_detection_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=intersections,
+        stones=board.copy(),
+    )
+    scheduled = []
+    clicks = []
+    started = []
+    app._schedule_fast_redetect = lambda: scheduled.append(True)
+    app._click_screen_point = lambda point: clicks.append(point)
+    app._start_recommendation = lambda next_board, own_color, note, move_history: started.append(
+        (next_board.copy(), own_color, note, list(move_history))
+    )
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=intersections,
+        stones=board.copy(),
+    )
+
+    app._update_recommendation(result)
+
+    assert clicks == [(140, 250)]
+    assert scheduled == [True]
+    assert started == []
+    assert app.auto_play_pending_move == (6, 8)
+    assert np.array_equal(app.previous_board, board)
+    assert app.move_history == [(7, 7, BLACK), (7, 8, WHITE)]
+
+
+def test_update_recommendation_retries_pending_auto_move_while_thinking_when_view_recovers_without_it():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    board[7, 8] = WHITE
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = (6, 8)
+    app.auto_play_pending_move = (6, 8)
+    app.auto_played_request_id = 4
+    app.recommendation_in_progress = True
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    app.thinking_board_change_candidate = None
+    intersections = np.zeros((15, 15, 2), dtype=np.float32)
+    intersections[6, 8] = [40, 50]
+    scheduled = []
+    clicks = []
+    app._schedule_fast_redetect = lambda: scheduled.append(True)
+    app._click_screen_point = lambda point: clicks.append(point)
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=intersections,
+        stones=board.copy(),
+    )
+
+    app._update_recommendation(result)
+
+    assert clicks == [(140, 250)]
+    assert scheduled == [True]
+    assert app.thinking_board_change_candidate is None
+    assert app.auto_play_pending_move == (6, 8)
+    assert np.array_equal(app.previous_board, board)
+    assert app.move_history == [(7, 7, BLACK), (7, 8, WHITE)]
+
+
+def test_update_recommendation_syncs_pending_auto_move_while_thinking_when_it_appears():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    board[7, 8] = WHITE
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = (6, 8)
+    app.auto_play_pending_move = (6, 8)
+    app.auto_played_request_id = 4
+    app.recommendation_in_progress = True
+    app.recommendation_request_id = 12
+    app.pending_recommendation = None
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.thinking_board_change_candidate = None
+    app._persistent_engine = None
+    app._stop_thinking_progress = lambda *_args, **_kwargs: None
+    obstructed = board.copy()
+    obstructed[0, 0] = BLACK
+    obstructed[1, 1] = WHITE
+    app.board_tracker.observe(obstructed, own_color=BLACK, pending_move=(6, 8))
+
+    applied = []
+    app._apply_board_change = lambda next_board, change, own_color, sync_state=True: applied.append(
+        (next_board.copy(), change, own_color, sync_state)
+    )
+
+    observed = board.copy()
+    observed[6, 8] = BLACK
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=observed,
+    )
+
+    app._update_recommendation(result)
+    app._update_recommendation(result)
+
+    assert app.auto_play_pending_move is None
+    assert app.recommendation_in_progress is False
+    assert app.thinking_board_change_candidate is None
+    assert np.array_equal(app.previous_board, observed)
+    assert app.move_history == [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK)]
+    assert len(applied) == 1
+    assert applied[0][1].kind == "own_move_confirmed"
+    assert applied[0][1].move == (6, 8)
+    assert applied[0][2] == BLACK
+    assert applied[0][3] is False
 
 
 def test_update_recommendation_ignores_transient_board_change_while_thinking():
@@ -397,6 +1108,63 @@ def test_update_recommendation_ignores_transient_board_change_while_thinking():
     assert started == []
     assert np.array_equal(app.previous_board, original_board)
     assert app.move_history == [(7, 7, BLACK)]
+
+
+def test_update_recommendation_fast_syncs_opponent_move_while_thinking():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    board[7, 8] = WHITE
+    board[6, 8] = BLACK
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = None
+    app.recommendation_in_progress = True
+    app.recommendation_request_id = 12
+    app.pending_recommendation = None
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.thinking_board_change_candidate = None
+    app._persistent_engine = None
+    app._stop_thinking_progress = lambda *_args, **_kwargs: None
+    started = []
+
+    def fake_start_recommendation(next_board, own_color, note, move_history):
+        app.recommendation_request_id += 1
+        app.recommendation_in_progress = True
+        started.append((next_board.copy(), own_color, note, list(move_history)))
+
+    app._start_recommendation = fake_start_recommendation
+
+    observed = board.copy()
+    observed[8, 8] = WHITE
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=observed,
+        confidence=np.ones((15, 15), dtype=np.float32),
+    )
+
+    app._update_recommendation(result)
+
+    assert app.recommendation_in_progress is True
+    assert app.recommendation_request_id == 14
+    assert app.thinking_board_change_candidate is None
+    assert np.array_equal(app.previous_board, observed)
+    assert app.move_history == [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK), (8, 8, WHITE)]
+    assert len(started) == 1
+    assert np.array_equal(started[0][0], observed)
+    assert started[0][1] == BLACK
 
 
 def test_update_recommendation_holds_repeated_board_change_while_thinking():
@@ -487,6 +1255,100 @@ def test_update_recommendation_ignores_low_confidence_change_while_thinking():
     assert np.array_equal(app.previous_board, original_board)
 
 
+def test_update_recommendation_marks_visual_untrusted_while_thinking_on_rejected_preview():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    original_board = np.zeros((15, 15), dtype=np.uint8)
+    original_board[7, 7] = BLACK
+    original_board[7, 8] = WHITE
+    app.previous_board = original_board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history)
+    app.recommended_move = None
+    app.recommendation_in_progress = True
+    app.thinking_board_change_candidate = None
+    app.thinking_visual_untrusted = False
+    app.thinking_untrusted_reason = None
+    app.last_state_detection_result = None
+    app.candidate_moves = []
+    app.engine_analysis = None
+
+    changed_stones = original_board.copy()
+    changed_stones[8, 8] = BLACK
+    confidence = np.ones((15, 15), dtype=np.float32)
+    confidence[8, 8] = 0.30
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=changed_stones,
+        confidence=confidence,
+    )
+
+    app._update_recommendation(result)
+
+    assert app.thinking_visual_untrusted is True
+    assert app.thinking_untrusted_reason == "low_confidence_added_stone"
+    assert app.thinking_board_change_candidate is None
+    assert app.recommendation_in_progress is True
+
+
+def test_update_recommendation_resets_vision_lock_on_relock_while_thinking():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    original_board = np.zeros((15, 15), dtype=np.uint8)
+    original_board[7, 7] = BLACK
+    original_board[7, 8] = WHITE
+    app.previous_board = original_board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, relock_after_obstructed=1)
+    app.recommended_move = None
+    app.recommendation_in_progress = True
+    app.thinking_board_change_candidate = None
+    app.thinking_visual_untrusted = False
+    app.thinking_untrusted_reason = None
+    app.last_state_detection_result = None
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.locked_board_detection = object()
+
+    reset_calls = []
+
+    class FakeVisionEngine:
+        def reset_lock(self):
+            reset_calls.append(True)
+
+    app.vision_engine = FakeVisionEngine()
+
+    confidence = np.ones((15, 15), dtype=np.float32)
+    confidence[8, 8] = 0.30
+    altered = original_board.copy()
+    altered[8, 8] = BLACK
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=altered,
+        confidence=confidence,
+    )
+
+    app._update_recommendation(result)
+
+    assert len(reset_calls) == 1
+
+
 def test_finish_recommendation_ignores_result_with_pending_board_sync():
     class FakeBoolVar:
         def get(self):
@@ -560,6 +1422,203 @@ def test_finish_recommendation_ignores_result_with_pending_board_sync():
     assert app.engine_analysis is None
 
 
+def test_finish_recommendation_holds_result_after_untrusted_visual_frame():
+    class FakeBoolVar:
+        def get(self):
+            return True
+
+    class FakeStatus:
+        def set(self, value):
+            self.value = value
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.recommendation_request_id = 12
+    app.recommendation_in_progress = True
+    app.pending_recommendation = None
+    app.thinking_board_change_candidate = None
+    app.thinking_visual_untrusted = True
+    app.thinking_untrusted_reason = "low_confidence_added_stone"
+    app.pending_finished_recommendation = None
+    app.recommended_move = None
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.match_time_used_ms = 0
+    app.auto_play_enabled_var = FakeBoolVar()
+    app.image_bgr = None
+    app.last_detection_result = None
+    app.status_var = FakeStatus()
+    app._stop_thinking_progress = lambda *_args, **_kwargs: None
+    app.refresh_preview = lambda: None
+    auto_play_calls = []
+    app._maybe_auto_play_recommendation = lambda result: auto_play_calls.append(result)
+
+    result = {
+        "request_id": 12,
+        "move": (8, 8),
+        "source": "engine",
+        "status": "engine",
+        "urgent_moves": [],
+        "engine_move": (8, 8),
+        "candidates": [],
+        "analysis": None,
+        "elapsed_ms": 1234,
+        "error": None,
+    }
+
+    app._finish_recommendation(result)
+
+    assert app.recommendation_in_progress is False
+    assert app.pending_finished_recommendation == result
+    assert app.recommended_move is None
+    assert auto_play_calls == []
+    assert "等待" in app.status_var.value
+
+
+def test_update_recommendation_accepts_held_result_when_trusted_board_matches_snapshot():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    class FakeBoolVar:
+        def get(self):
+            return True
+
+    class FakeStatus:
+        def __init__(self):
+            self.value = ""
+
+        def get(self):
+            return self.value
+
+        def set(self, value):
+            self.value = value
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_enabled_var = FakeBoolVar()
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    board[7, 8] = WHITE
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK), (7, 8, WHITE)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = None
+    app.recommendation_in_progress = False
+    app.thinking_board_change_candidate = None
+    app.thinking_visual_untrusted = True
+    app.thinking_untrusted_reason = "nearby_low_confidence"
+    app.thinking_board_snapshot = board.copy()
+    app.pending_finished_recommendation = {
+        "request_id": 12,
+        "move": (6, 8),
+        "source": "engine",
+        "status": "engine",
+        "urgent_moves": [],
+        "engine_move": (6, 8),
+        "candidates": [],
+        "analysis": None,
+        "elapsed_ms": 1200,
+        "error": None,
+    }
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.status_var = FakeStatus()
+    app.image_bgr = None
+    app.last_detection_result = None
+    app.last_state_detection_result = None
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    app.continuous_after_id = object()
+    app.auto_played_request_id = None
+    app.auto_play_pending_move = None
+    app.refresh_preview = lambda: None
+    app._schedule_fast_redetect = lambda: None
+    clicks = []
+    app._click_screen_point = lambda point: clicks.append(point)
+
+    intersections = np.zeros((15, 15, 2), dtype=np.float32)
+    intersections[6, 8] = [40, 50]
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=intersections,
+        stones=board.copy(),
+        confidence=np.ones((15, 15), dtype=np.float32),
+    )
+
+    app._update_recommendation(result)
+
+    assert app.pending_finished_recommendation is None
+    assert app.thinking_visual_untrusted is False
+    assert app.thinking_untrusted_reason is None
+    assert app.recommended_move == (6, 8)
+    assert clicks == [(140, 250)]
+
+
+def test_update_recommendation_discards_held_result_when_trusted_board_changed_and_recomputes():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = None
+    app.recommendation_in_progress = False
+    app.thinking_board_change_candidate = None
+    app.thinking_visual_untrusted = True
+    app.thinking_untrusted_reason = "nearby_low_confidence"
+    app.thinking_board_snapshot = board.copy()
+    app.pending_finished_recommendation = {
+        "request_id": 12,
+        "move": (6, 8),
+        "source": "engine",
+        "status": "engine",
+        "urgent_moves": [],
+        "engine_move": (6, 8),
+        "candidates": [],
+        "analysis": None,
+        "elapsed_ms": 1200,
+        "error": None,
+    }
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    started = []
+
+    def fake_start_recommendation(next_board, own_color, note, move_history):
+        app.recommendation_in_progress = True
+        started.append((next_board.copy(), own_color, note, list(move_history)))
+
+    app._start_recommendation = fake_start_recommendation
+
+    observed = board.copy()
+    observed[6, 8] = WHITE
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=observed,
+        confidence=np.ones((15, 15), dtype=np.float32),
+    )
+
+    app._update_recommendation(result)
+    app._update_recommendation(result)
+
+    assert app.pending_finished_recommendation is None
+    assert app.thinking_visual_untrusted is False
+    assert app.recommended_move is None
+    assert len(started) == 1
+    assert np.array_equal(started[0][0], observed)
+    assert started[0][1] == BLACK
+
+
 def test_detect_loaded_image_observes_but_does_not_update_board_while_thinking(monkeypatch):
     class FakeVar:
         def __init__(self, value):
@@ -617,6 +1676,74 @@ def test_detect_current_image_restarts_saved_screen_region_after_stop(monkeypatc
 
     assert started == [True]
     assert info_messages == []
+
+
+def test_save_board_quad_calibration_resets_sync_and_restarts_calibrated_tracking(tmp_path, monkeypatch):
+    class FakeStatus:
+        def __init__(self):
+            self.messages = []
+
+        def set(self, value):
+            self.messages.append(value)
+
+    created_vision_engines = []
+
+    class FakeVisionEngine:
+        def __init__(self):
+            created_vision_engines.append(self)
+
+    quad_path = tmp_path / "board_quad.json"
+    monkeypatch.setattr(app_module, "BOARD_QUAD_PATH", quad_path)
+    monkeypatch.setattr(app_module, "VisionEngine", FakeVisionEngine)
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.deiconify = lambda: None
+    app.lift = lambda: None
+    app.status_var = FakeStatus()
+    app.last_capture_scaled_rect = (100, 200, 900, 1000)
+    app.tracked_region_rect = (50, 100, 450, 500)
+    app.tracked_region_logical_size = (960, 540)
+    app.previous_board = np.ones((15, 15), dtype=np.uint8)
+    app.move_history = [(7, 7, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history)
+    app.last_detection_result = object()
+    app.last_state_detection_result = object()
+    app.locked_board_detection = object()
+    app.auto_played_request_id = 4
+    app.auto_play_pending_move = (7, 7)
+    app.thinking_board_change_candidate = ("stale", 2)
+    app.vision_engine = object()
+    restarted = []
+    app.start_continuous_detection = lambda: restarted.append(True)
+
+    app.save_board_quad_calibration(
+        [
+            (500, 1000),
+            (105, 205),
+            (900, 210),
+            (895, 995),
+        ]
+    )
+
+    assert np.allclose(
+        load_board_quad(quad_path),
+        np.array(
+            [
+                [5, 5],
+                [800, 10],
+                [795, 795],
+                [400, 800],
+            ],
+            dtype=np.float32,
+        ),
+    )
+    assert len(created_vision_engines) == 1
+    assert app.vision_engine is created_vision_engines[0]
+    assert np.array_equal(app.previous_board, np.ones((15, 15), dtype=np.uint8))
+    assert app.move_history == [(7, 7, BLACK)]
+    assert np.array_equal(app.board_tracker.committed_board, np.ones((15, 15), dtype=np.uint8))
+    assert app.locked_board_detection is None
+    assert restarted == [True]
 
 
 def test_detect_current_image_without_image_or_region_shows_message(monkeypatch):
@@ -779,6 +1906,35 @@ def test_compute_recommendation_keeps_time_margin_for_poison_checks():
     )
 
     assert engine.timeouts[0] <= 6000
+
+
+def test_compute_recommendation_uses_center_for_empty_black_board_without_engine():
+    class FailingEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            raise AssertionError("empty black opening should not call engine")
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app._get_persistent_engine = lambda _path: FailingEngine()
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    board = np.zeros((15, 15), dtype=np.uint8)
+
+    move, source, status, urgent, engine_move, candidates, analysis = app._compute_recommendation(
+        board,
+        BLACK,
+        "engine.exe",
+        EngineSettings(thread_num=8, hash_mb=128),
+        [],
+    )
+
+    assert move == (7, 7)
+    assert source == "opening_center"
+    assert status == "opening_center"
+    assert urgent == []
+    assert engine_move == (7, 7)
+    assert candidates == []
+    assert analysis is None
 
 
 def test_compute_recommendation_uses_opening_reply_for_known_counter_branch():
@@ -1085,6 +2241,75 @@ def test_compute_recommendation_rejects_engine_move_when_opponent_sees_forced_ma
     assert candidates == [(9, 3), (9, 5), (10, 4)]
     assert engine.calls[1]["own_color"] == BLACK
     assert engine.calls[1]["board"][9, 3] == WHITE
+
+
+def test_compute_recommendation_stops_poison_checks_after_safe_engine_move():
+    class FakeEngine:
+        def __init__(self):
+            self.calls = []
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.calls.append(
+                {
+                    "board": board.copy(),
+                    "own_color": own_color,
+                    "move_history": list(move_history or []),
+                }
+            )
+            if own_color == WHITE and board[9, 3] == EMPTY:
+                return EngineAnalysis(
+                    move=(9, 3),
+                    lines=[],
+                    candidates=[(9, 3), (9, 5), (10, 4)],
+                )
+            if own_color == BLACK and board[9, 3] == WHITE:
+                return EngineAnalysis(
+                    move=(10, 5),
+                    lines=[EngineLine(depth="20-1", eval_text="72", pv=[(10, 5)])],
+                    candidates=[(10, 5)],
+                )
+            if own_color == WHITE and board[9, 3] == WHITE and board[10, 5] == BLACK:
+                return EngineAnalysis(
+                    move=(8, 7),
+                    lines=[EngineLine(depth="20-1", eval_text="48", pv=[(8, 7)])],
+                    candidates=[(8, 7)],
+                )
+            raise AssertionError("low-risk path should not inspect non-engine candidates")
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [
+        (7, 7, BLACK),
+        (6, 6, WHITE),
+        (6, 5, BLACK),
+        (7, 6, WHITE),
+        (8, 6, BLACK),
+        (8, 5, WHITE),
+        (9, 2, BLACK),
+    ]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, _source, _status, _urgent, engine_move, candidates, _analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(),
+        history,
+    )
+
+    assert move == (9, 3)
+    assert engine_move == (9, 3)
+    assert candidates == [(9, 3), (9, 5), (10, 4)]
+    assert len(engine.calls) == 3
+    assert engine.calls[1]["board"][9, 3] == WHITE
+    assert engine.calls[2]["board"][9, 3] == WHITE
+    assert engine.calls[2]["board"][10, 5] == BLACK
 
 
 def test_compute_recommendation_expands_poison_check_when_all_engine_candidates_lose():
@@ -1435,3 +2660,20 @@ def test_compute_recommendation_rechecks_final_tactical_replacement_for_poison()
 
     assert engine_move == (9, 5)
     assert move == (9, 5)
+
+
+def test_engine_constants_exist_and_sane():
+    from app import (
+        ENGINE_THINK_TIMEOUT_MS,
+        MAX_EXPANDED_POISON_CHECK_CANDIDATES,
+        MAX_POISON_CHECK_CANDIDATES,
+        MIN_POISON_CHECK_TIMEOUT_MS,
+        POISON_CHECK_RESERVE_MS,
+        SELF_CHECK_TIMEOUT_MS,
+        TOTAL_THINK_BUDGET_MS,
+    )
+
+    assert MAX_POISON_CHECK_CANDIDATES >= 1
+    assert MAX_EXPANDED_POISON_CHECK_CANDIDATES >= MAX_POISON_CHECK_CANDIDATES
+    assert POISON_CHECK_RESERVE_MS > SELF_CHECK_TIMEOUT_MS >= MIN_POISON_CHECK_TIMEOUT_MS > 0
+    assert TOTAL_THINK_BUDGET_MS >= ENGINE_THINK_TIMEOUT_MS > 0
