@@ -5,6 +5,7 @@ import os
 import queue
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
@@ -29,6 +30,7 @@ from wuziqi_detector.engine import (
 )
 from wuziqi_detector.game_logic import (
     BLACK,
+    TacticalRecommendation,
     WHITE,
     classify_board_change,
     format_move,
@@ -112,6 +114,61 @@ TOTAL_THINK_BUDGET_MS = 20000
 ENGINE_THINK_TIMEOUT_MS = 17000
 MATCH_BUDGET_MS = 900000
 # ================================================================
+
+
+@dataclass(frozen=True)
+class ThinkModeConfig:
+    key: str
+    label: str
+    engine_timeout_ms: int
+    total_budget_ms: int
+    poison_style: str
+    max_poison_candidates: int
+    allow_expanded_poison_check: bool
+
+
+DEFAULT_THINK_MODE = "balanced"
+THINK_MODE_CONFIGS = {
+    "rapfi": ThinkModeConfig(
+        key="rapfi",
+        label="Rapfi 模仿",
+        engine_timeout_ms=5000,
+        total_budget_ms=9000,
+        poison_style="none",
+        max_poison_candidates=0,
+        allow_expanded_poison_check=False,
+    ),
+    "fast": ThinkModeConfig(
+        key="fast",
+        label="快速战斗",
+        engine_timeout_ms=5000,
+        total_budget_ms=9000,
+        poison_style="light",
+        max_poison_candidates=1,
+        allow_expanded_poison_check=False,
+    ),
+    "balanced": ThinkModeConfig(
+        key="balanced",
+        label="稳健战斗",
+        engine_timeout_ms=7000,
+        total_budget_ms=18000,
+        poison_style="adaptive",
+        max_poison_candidates=3,
+        allow_expanded_poison_check=True,
+    ),
+    "deep": ThinkModeConfig(
+        key="deep",
+        label="深度分析",
+        engine_timeout_ms=17000,
+        total_budget_ms=30000,
+        poison_style="full",
+        max_poison_candidates=3,
+        allow_expanded_poison_check=True,
+    ),
+}
+THINK_MODE_LABELS = {config.key: config.label for config in THINK_MODE_CONFIGS.values()}
+THINK_MODE_KEYS_BY_LABEL = {config.label: config.key for config in THINK_MODE_CONFIGS.values()}
+THINK_MODE_DISPLAY_VALUES = tuple(config.label for config in THINK_MODE_CONFIGS.values())
 
 # === UI / 棋盘相关常量 ===
 STABLE_THINKING_CHANGE_FRAMES = 2
@@ -212,6 +269,12 @@ def _ordered_poison_check_candidates(board, engine_move, candidates):
         if len(ordered) >= MAX_POISON_CHECK_CANDIDATES:
             break
     return ordered
+
+
+def _limit_moves(moves, limit):
+    if limit is None:
+        return moves
+    return moves[: max(0, limit)]
 
 
 def _expanded_poison_check_candidates(board, excluded_moves):
@@ -624,6 +687,8 @@ class WuziqiDetectorApp(tk.Tk):
         self.show_result = tk.BooleanVar(value=True)
         self.click_mode_var = tk.StringVar(value="single")
         self.click_mode_display_var = tk.StringVar(value=_click_mode_label(self.click_mode_var.get()))
+        self.think_mode_var = tk.StringVar(value=DEFAULT_THINK_MODE)
+        self.think_mode_display_var = tk.StringVar(value=THINK_MODE_CONFIGS[DEFAULT_THINK_MODE].label)
         self.status_var = tk.StringVar(value="请选择一张五子棋棋盘图片。")
 
         self._build_ui()
@@ -1695,8 +1760,13 @@ class WuziqiDetectorApp(tk.Tk):
         candidates,
         move_history,
         deadline,
+        max_poison_candidates=MAX_POISON_CHECK_CANDIDATES,
+        allow_expanded_poison_check=True,
     ):
-        ordered_candidates = _ordered_poison_check_candidates(board, engine_move, candidates)
+        ordered_candidates = _limit_moves(
+            _ordered_poison_check_candidates(board, engine_move, candidates),
+            max_poison_candidates,
+        )
         if not ordered_candidates:
             return engine_move
         anti_blocked_candidates = [
@@ -1796,11 +1866,13 @@ class WuziqiDetectorApp(tk.Tk):
                 )
             return safe_move
 
-        expanded_candidates = [
-            candidate
-            for candidate in _expanded_poison_check_candidates(board, checked_candidates)
-            if not _anti_book_blocks_move(move_history, candidate)
-        ]
+        expanded_candidates = []
+        if allow_expanded_poison_check:
+            expanded_candidates = [
+                candidate
+                for candidate in _expanded_poison_check_candidates(board, checked_candidates)
+                if not _anti_book_blocks_move(move_history, candidate)
+            ]
         if expanded_candidates:
             logger.info(
                 "poison_check expanding candidates count=%s rejected=%s",
@@ -1917,20 +1989,23 @@ class WuziqiDetectorApp(tk.Tk):
         return True
 
     def _compute_recommendation(self, board, own_color, engine_path, settings, move_history=None):
-        deadline = time.perf_counter() + TOTAL_THINK_BUDGET_MS / 1000
+        think_mode = self._think_mode_config()
+        deadline = time.perf_counter() + think_mode.total_budget_ms / 1000
         if own_color == BLACK and not np.any(board):
             center = (board.shape[0] // 2, board.shape[1] // 2)
             return center, "opening_center", "opening_center", [], center, [], None
 
-        pre_guard = tactical_recommendation(board, engine_move=None, own_color=own_color, deadline=deadline)
-        if pre_guard.status != "fallback":
-            source = self._recommendation_source_text(pre_guard.status, None)
-            return pre_guard.move, source, pre_guard.status, pre_guard.urgent_moves, pre_guard.engine_move, [], None
+        if think_mode.poison_style != "none":
+            pre_guard = tactical_recommendation(board, engine_move=None, own_color=own_color, deadline=deadline)
+            if pre_guard.status != "fallback":
+                source = self._recommendation_source_text(pre_guard.status, None)
+                return pre_guard.move, source, pre_guard.status, pre_guard.urgent_moves, pre_guard.engine_move, [], None
 
-        opening_move = _opening_book_move(board, own_color, move_history)
-        if opening_move is not None:
-            source = self._recommendation_source_text("opening_book", None)
-            return opening_move, source, "opening_book", [], opening_move, [], None
+        if think_mode.poison_style != "none":
+            opening_move = _opening_book_move(board, own_color, move_history)
+            if opening_move is not None:
+                source = self._recommendation_source_text("opening_book", None)
+                return opening_move, source, "opening_book", [], opening_move, [], None
 
         engine_move = None
         engine_source = None
@@ -1942,9 +2017,9 @@ class WuziqiDetectorApp(tk.Tk):
                 config_path = apply_engine_settings_to_config_file(engine_path, settings)
                 if config_path is not None:
                     logger.info("engine config updated path=%s settings=%s", config_path, settings)
-                poison_reserve_ms = POISON_CHECK_RESERVE_MS
+                poison_reserve_ms = max(0, think_mode.total_budget_ms - think_mode.engine_timeout_ms)
                 remaining_ms = int((deadline - time.perf_counter()) * 1000) - poison_reserve_ms
-                engine_timeout_ms = max(1000, min(ENGINE_THINK_TIMEOUT_MS, remaining_ms))
+                engine_timeout_ms = max(1000, min(think_mode.engine_timeout_ms, remaining_ms))
                 time_left_ms = max(engine_timeout_ms + 5000, MATCH_BUDGET_MS - self.match_time_used_ms)
                 analysis = engine.analyze(
                     board,
@@ -1956,22 +2031,33 @@ class WuziqiDetectorApp(tk.Tk):
                 )
                 engine_move = analysis.move
                 candidates = analysis.candidates
-                engine_move = self._select_non_poisoned_engine_move(
-                    board,
-                    own_color,
-                    engine,
-                    settings,
-                    engine_move,
-                    candidates,
-                    move_history,
-                    deadline,
-                )
+                if think_mode.poison_style not in {"light", "none"}:
+                    engine_move = self._select_non_poisoned_engine_move(
+                        board,
+                        own_color,
+                        engine,
+                        settings,
+                        engine_move,
+                        candidates,
+                        move_history,
+                        deadline,
+                        max_poison_candidates=think_mode.max_poison_candidates,
+                        allow_expanded_poison_check=think_mode.allow_expanded_poison_check,
+                    )
                 if engine_move is not None:
                     engine_source = f"引擎：{Path(engine_path).name}"
             except RuntimeError as exc:
                 logger.exception("engine recommendation failed: %s", exc)
 
-        recommendation = tactical_recommendation(board, engine_move=engine_move, own_color=own_color, deadline=deadline)
+        if think_mode.poison_style in {"light", "none"} and _is_empty_board_point(board, engine_move):
+            recommendation = TacticalRecommendation(
+                move=engine_move,
+                status="engine",
+                urgent_moves=[],
+                engine_move=engine_move,
+            )
+        else:
+            recommendation = tactical_recommendation(board, engine_move=engine_move, own_color=own_color, deadline=deadline)
         final_move = recommendation.move
         if _anti_book_blocks_move(move_history, final_move):
             logger.info("anti_book rejected final_move=%s", final_move)
@@ -1985,6 +2071,8 @@ class WuziqiDetectorApp(tk.Tk):
             else:
                 final_move = None
         if (
+            think_mode.poison_style not in {"light", "none"}
+            and
             engine is not None
             and engine_move is not None
             and final_move is not None
@@ -2221,9 +2309,12 @@ class WuziqiDetectorApp(tk.Tk):
             self._stop_thinking_progress(0, label="思考：已取消")
 
     def _start_thinking_progress(self):
+        think_mode = self._think_mode_config()
         self.thinking_started_at = time.perf_counter()
         self.thinking_progress_var.set(0)
-        self.thinking_status_var.set(f"思考中：0.0s / {TOTAL_THINK_BUDGET_MS // 1000}s")
+        self.thinking_status_var.set(
+            f"思考中：{think_mode.label}，0.0s / {think_mode.total_budget_ms / 1000:.1f}s"
+        )
         if self.thinking_after_id is not None:
             self.after_cancel(self.thinking_after_id)
             self.thinking_after_id = None
@@ -2234,15 +2325,20 @@ class WuziqiDetectorApp(tk.Tk):
             self.thinking_after_id = None
             return
 
+        think_mode = self._think_mode_config()
         elapsed_ms = (time.perf_counter() - self.thinking_started_at) * 1000
-        progress_ms = min(elapsed_ms, TOTAL_THINK_BUDGET_MS)
+        progress_ms = min(elapsed_ms, think_mode.total_budget_ms)
         self.thinking_progress_var.set(progress_ms)
         elapsed_seconds = elapsed_ms / 1000
-        total_seconds = TOTAL_THINK_BUDGET_MS // 1000
-        if elapsed_ms >= TOTAL_THINK_BUDGET_MS:
-            self.thinking_status_var.set(f"思考中：{elapsed_seconds:.1f}s / {total_seconds}s，等待收尾")
+        total_seconds = think_mode.total_budget_ms / 1000
+        if elapsed_ms >= think_mode.total_budget_ms:
+            self.thinking_status_var.set(
+                f"思考中：{think_mode.label}，{elapsed_seconds:.1f}s / {total_seconds:.1f}s，等待收尾"
+            )
         else:
-            self.thinking_status_var.set(f"思考中：{elapsed_seconds:.1f}s / {total_seconds}s")
+            self.thinking_status_var.set(
+                f"思考中：{think_mode.label}，{elapsed_seconds:.1f}s / {total_seconds:.1f}s"
+            )
         self.thinking_after_id = self.after(100, self._update_thinking_progress)
 
     def _stop_thinking_progress(self, elapsed_ms, label=None):
@@ -2250,11 +2346,18 @@ class WuziqiDetectorApp(tk.Tk):
             self.after_cancel(self.thinking_after_id)
             self.thinking_after_id = None
         self.thinking_started_at = None
-        self.thinking_progress_var.set(min(max(elapsed_ms, 0), TOTAL_THINK_BUDGET_MS))
+        total_budget_ms = self._think_mode_config().total_budget_ms
+        self.thinking_progress_var.set(min(max(elapsed_ms, 0), total_budget_ms))
         if label is not None:
             self.thinking_status_var.set(label)
         else:
             self.thinking_status_var.set(f"思考完成：{elapsed_ms / 1000:.1f}s")
+
+    def _think_mode_config(self) -> ThinkModeConfig:
+        var = self.__dict__.get("think_mode_var")
+        raw_value = var.get() if var is not None else DEFAULT_THINK_MODE
+        key = THINK_MODE_KEYS_BY_LABEL.get(raw_value, raw_value)
+        return THINK_MODE_CONFIGS.get(key, THINK_MODE_CONFIGS[DEFAULT_THINK_MODE])
 
     def _engine_settings(self):
         try:
@@ -2428,22 +2531,38 @@ class WuziqiDetectorApp(tk.Tk):
             lambda _event: self.click_mode_var.set(_click_mode_key(self.click_mode_display_var.get())),
         )
 
+        ttk.Label(frame, text="思考模式").grid(row=5, column=0, sticky="w", pady=4)
+        think_mode_box = ttk.Combobox(
+            frame,
+            textvariable=self.think_mode_display_var,
+            values=THINK_MODE_DISPLAY_VALUES,
+            state="readonly",
+            width=24,
+        )
+        think_mode_box.grid(row=5, column=1, sticky="ew", pady=4, padx=(8, 0))
+        think_mode_box.bind(
+            "<<ComboboxSelected>>",
+            lambda _event: self.think_mode_var.set(
+                THINK_MODE_KEYS_BY_LABEL.get(self.think_mode_display_var.get(), DEFAULT_THINK_MODE)
+            ),
+        )
+
         ttk.Checkbutton(
             frame,
             text="显示检测叠加结果",
             variable=self.show_result,
             command=self.refresh_preview,
-        ).grid(row=5, column=0, columnspan=2, sticky="w", pady=(8, 4))
+        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(8, 4))
 
         ttk.Checkbutton(
             frame,
             text="自动落子（需先框选）",
             variable=self.auto_play_enabled_var,
             command=self.on_auto_play_changed,
-        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=4)
+        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=4)
 
         ttk.Button(frame, text="关闭", command=dlg.destroy).grid(
-            row=7, column=0, columnspan=2, pady=(12, 0)
+            row=8, column=0, columnspan=2, pady=(12, 0)
         )
 
         # Center the dialog over the main window

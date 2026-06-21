@@ -277,6 +277,8 @@ def test_settings_dialog_exposes_click_mode_switch():
     app.candidate_range_var = object()
     app.click_mode_var = object()
     app.click_mode_display_var = object()
+    app.think_mode_var = object()
+    app.think_mode_display_var = object()
     app.show_result = object()
     app.auto_play_enabled_var = object()
     app.on_engine_settings_changed = lambda: None
@@ -306,7 +308,11 @@ def test_settings_dialog_exposes_click_mode_switch():
     click_mode_boxes = [
         kwargs for kwargs in combo_boxes if kwargs.get("textvariable") is app.click_mode_display_var
     ]
+    think_mode_boxes = [
+        kwargs for kwargs in combo_boxes if kwargs.get("textvariable") is app.think_mode_display_var
+    ]
     assert "落子方式" in labels
+    assert "思考模式" in labels
     assert click_mode_buttons == []
     assert len(click_mode_boxes) == 1
     assert click_mode_boxes[0].get("state") == "readonly"
@@ -316,6 +322,9 @@ def test_settings_dialog_exposes_click_mode_switch():
         "先移到落点，红框后单击",
         "先移到落点，红框后双击",
     )
+    assert len(think_mode_boxes) == 1
+    assert think_mode_boxes[0].get("state") == "readonly"
+    assert think_mode_boxes[0].get("values") == ("Rapfi 模仿", "快速战斗", "稳健战斗", "深度分析")
 
 
 def test_click_screen_point_uses_selected_click_mode():
@@ -1905,7 +1914,38 @@ def test_compute_recommendation_keeps_time_margin_for_poison_checks():
         history,
     )
 
-    assert engine.timeouts[0] <= 6000
+    assert 6500 <= engine.timeouts[0] <= 7000
+
+
+def test_compute_recommendation_balanced_mode_uses_configured_engine_budget():
+    class FakeEngine:
+        def __init__(self):
+            self.timeouts = []
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.timeouts.append(timeout_ms)
+            return EngineAnalysis(move=(7, 9), lines=[], candidates=[])
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    board = np.zeros((15, 15), dtype=np.uint8)
+    history = [(7, 7, BLACK), (6, 6, WHITE), (8, 6, BLACK)]
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(thread_num=8, hash_mb=128),
+        history,
+    )
+
+    assert 6500 <= engine.timeouts[0] <= 7000
 
 
 def test_compute_recommendation_uses_center_for_empty_black_board_without_engine():
@@ -1965,6 +2005,55 @@ def test_compute_recommendation_uses_opening_reply_for_known_counter_branch():
     assert status == "opening_book"
     assert candidates == []
     assert analysis is None
+
+
+def test_compute_recommendation_rapfi_mode_ignores_opening_book_and_uses_engine():
+    class FakeVar:
+        def get(self):
+            return "Rapfi 模仿"
+
+    class FakeEngine:
+        def __init__(self):
+            self.calls = []
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.calls.append(
+                {
+                    "own_color": own_color,
+                    "timeout_ms": timeout_ms,
+                    "move_history": list(move_history or []),
+                }
+            )
+            return EngineAnalysis(move=code_to_move("k10"), lines=[], candidates=[code_to_move("k10")])
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app.think_mode_var = FakeVar()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = _history_from_sequence("h8h9h6i10i8")
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, source, status, _urgent, engine_move, candidates, analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(thread_num=8, hash_mb=128),
+        history,
+    )
+
+    assert move == code_to_move("k10")
+    assert source == "引擎：engine.exe"
+    assert status == "engine"
+    assert engine_move == code_to_move("k10")
+    assert candidates == [code_to_move("k10")]
+    assert analysis is not None
+    assert len(engine.calls) == 1
+    assert 4500 <= engine.calls[0]["timeout_ms"] <= 5000
 
 
 def test_compute_recommendation_uses_verified_counter_book_replies():
@@ -2310,6 +2399,71 @@ def test_compute_recommendation_stops_poison_checks_after_safe_engine_move():
     assert engine.calls[1]["board"][9, 3] == WHITE
     assert engine.calls[2]["board"][9, 3] == WHITE
     assert engine.calls[2]["board"][10, 5] == BLACK
+
+
+def test_compute_recommendation_fast_mode_uses_single_engine_call_for_ordinary_move():
+    class FakeVar:
+        def get(self):
+            return "快速战斗"
+
+    class FakeEngine:
+        def __init__(self):
+            self.calls = []
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.calls.append(
+                {
+                    "board": board.copy(),
+                    "own_color": own_color,
+                    "timeout_ms": timeout_ms,
+                    "move_history": list(move_history or []),
+                }
+            )
+            if len(self.calls) > 1:
+                raise AssertionError("fast mode should not run full poison/two-ply verification")
+            return EngineAnalysis(
+                move=(9, 3),
+                lines=[EngineLine(depth="14", eval_text="42", pv=[(9, 3)])],
+                candidates=[(9, 3), (9, 5), (10, 4)],
+            )
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app.think_mode_var = FakeVar()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [
+        (7, 7, BLACK),
+        (6, 6, WHITE),
+        (6, 5, BLACK),
+        (7, 6, WHITE),
+        (8, 6, BLACK),
+        (8, 5, WHITE),
+        (9, 2, BLACK),
+    ]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, source, status, urgent, engine_move, candidates, analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(),
+        history,
+    )
+
+    assert move == (9, 3)
+    assert source == "引擎：engine.exe"
+    assert status == "engine"
+    assert urgent == []
+    assert engine_move == (9, 3)
+    assert candidates == [(9, 3), (9, 5), (10, 4)]
+    assert analysis is not None
+    assert len(engine.calls) == 1
+    assert 4500 <= engine.calls[0]["timeout_ms"] <= 5000
 
 
 def test_compute_recommendation_expands_poison_check_when_all_engine_candidates_lose():
@@ -2662,6 +2816,96 @@ def test_compute_recommendation_rechecks_final_tactical_replacement_for_poison()
     assert move == (9, 5)
 
 
+def test_compute_recommendation_fast_mode_keeps_rapfi_move_over_threat_guard_replacement():
+    class FakeVar:
+        def get(self):
+            return "快速战斗"
+
+    class FakeEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            return EngineAnalysis(
+                move=(9, 5),
+                lines=[EngineLine(depth="14", eval_text="42", pv=[(9, 5)])],
+                candidates=[(9, 5)],
+            )
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.think_mode_var = FakeVar()
+    app._get_persistent_engine = lambda _path: FakeEngine()
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [(7, 7, BLACK), (6, 6, WHITE), (8, 6, BLACK)]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    with patch(
+        "app.tactical_recommendation",
+        side_effect=[
+            TacticalRecommendation(move=None, status="fallback", urgent_moves=[], engine_move=None),
+            TacticalRecommendation(move=(9, 3), status="threat_guard", urgent_moves=[(4, 2)], engine_move=(9, 5)),
+        ],
+    ):
+        move, _source, status, urgent, engine_move, _candidates, _analysis = app._compute_recommendation(
+            board,
+            WHITE,
+            "engine.exe",
+            EngineSettings(),
+            history,
+        )
+
+    assert engine_move == (9, 5)
+    assert move == (9, 5)
+    assert status == "engine"
+    assert urgent == []
+
+
+def test_compute_recommendation_rapfi_mode_keeps_rapfi_move_over_threat_guard_replacement():
+    class FakeVar:
+        def get(self):
+            return "Rapfi 模仿"
+
+    class FakeEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            return EngineAnalysis(
+                move=(9, 5),
+                lines=[EngineLine(depth="14", eval_text="42", pv=[(9, 5)])],
+                candidates=[(9, 5)],
+            )
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.think_mode_var = FakeVar()
+    app._get_persistent_engine = lambda _path: FakeEngine()
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = [(7, 7, BLACK), (6, 6, WHITE), (8, 6, BLACK)]
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    with patch(
+        "app.tactical_recommendation",
+        side_effect=[
+            TacticalRecommendation(move=None, status="fallback", urgent_moves=[], engine_move=None),
+            TacticalRecommendation(move=(9, 3), status="threat_guard", urgent_moves=[(4, 2)], engine_move=(9, 5)),
+        ],
+    ):
+        move, _source, status, urgent, engine_move, _candidates, _analysis = app._compute_recommendation(
+            board,
+            WHITE,
+            "engine.exe",
+            EngineSettings(),
+            history,
+        )
+
+    assert engine_move == (9, 5)
+    assert move == (9, 5)
+    assert status == "engine"
+    assert urgent == []
+
+
 def test_engine_constants_exist_and_sane():
     from app import (
         ENGINE_THINK_TIMEOUT_MS,
@@ -2677,3 +2921,91 @@ def test_engine_constants_exist_and_sane():
     assert MAX_EXPANDED_POISON_CHECK_CANDIDATES >= MAX_POISON_CHECK_CANDIDATES
     assert POISON_CHECK_RESERVE_MS > SELF_CHECK_TIMEOUT_MS >= MIN_POISON_CHECK_TIMEOUT_MS > 0
     assert TOTAL_THINK_BUDGET_MS >= ENGINE_THINK_TIMEOUT_MS > 0
+
+
+def test_think_mode_configs_define_fast_balanced_and_deep_modes():
+    from app import DEFAULT_THINK_MODE, THINK_MODE_CONFIGS
+
+    assert DEFAULT_THINK_MODE == "balanced"
+    assert set(THINK_MODE_CONFIGS) == {"rapfi", "fast", "balanced", "deep"}
+
+    rapfi = THINK_MODE_CONFIGS["rapfi"]
+    assert rapfi.label == "Rapfi 模仿"
+    assert rapfi.engine_timeout_ms == 5000
+    assert rapfi.total_budget_ms == 9000
+    assert rapfi.poison_style == "none"
+    assert rapfi.max_poison_candidates == 0
+    assert rapfi.allow_expanded_poison_check is False
+
+    fast = THINK_MODE_CONFIGS["fast"]
+    assert fast.label == "快速战斗"
+    assert fast.engine_timeout_ms == 5000
+    assert fast.total_budget_ms == 9000
+    assert fast.poison_style == "light"
+    assert fast.max_poison_candidates == 1
+    assert fast.allow_expanded_poison_check is False
+
+    balanced = THINK_MODE_CONFIGS["balanced"]
+    assert balanced.label == "稳健战斗"
+    assert balanced.engine_timeout_ms == 7000
+    assert balanced.total_budget_ms == 18000
+    assert balanced.poison_style == "adaptive"
+    assert balanced.max_poison_candidates == 3
+    assert balanced.allow_expanded_poison_check is True
+
+    deep = THINK_MODE_CONFIGS["deep"]
+    assert deep.label == "深度分析"
+    assert deep.engine_timeout_ms == 17000
+    assert deep.total_budget_ms == 30000
+    assert deep.poison_style == "full"
+    assert deep.max_poison_candidates == 3
+    assert deep.allow_expanded_poison_check is True
+
+
+def test_think_mode_config_reads_selected_label_and_falls_back_to_balanced():
+    class FakeVar:
+        def __init__(self, value):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+
+    app.think_mode_var = FakeVar("快速战斗")
+    assert app._think_mode_config().key == "fast"
+
+    app.think_mode_var = FakeVar("deep")
+    assert app._think_mode_config().key == "deep"
+
+    app.think_mode_var = FakeVar("不存在")
+    assert app._think_mode_config().key == "balanced"
+
+    del app.think_mode_var
+    assert app._think_mode_config().key == "balanced"
+
+
+def test_start_thinking_progress_uses_selected_mode_budget():
+    class FakeVar:
+        def __init__(self, value=None):
+            self.value = value
+
+        def get(self):
+            return self.value
+
+        def set(self, value):
+            self.value = value
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.think_mode_var = FakeVar("fast")
+    app.thinking_progress_var = FakeVar()
+    app.thinking_status_var = FakeVar()
+    app.thinking_after_id = None
+    app.after = lambda _delay, callback: None
+    app.recommendation_in_progress = False
+
+    app._start_thinking_progress()
+
+    assert app.thinking_progress_var.get() == 0
+    assert "快速战斗" in app.thinking_status_var.get()
+    assert "9.0s" in app.thinking_status_var.get()
