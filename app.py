@@ -1438,6 +1438,15 @@ class WuziqiDetectorApp(tk.Tk):
     def _handle_detection_while_thinking(self, result):
         self.last_detection_result = result
         own_color = self._own_color()
+        thinking_snapshot = self.__dict__.get("thinking_board_snapshot")
+        if thinking_snapshot is not None and np.array_equal(result.stones, thinking_snapshot):
+            self.thinking_board_change_candidate = None
+            self.thinking_visual_untrusted = False
+            self.thinking_untrusted_reason = None
+            self.last_state_detection_result = self._state_detection_result(result, result.stones)
+            logger.info("ignored board observation matching current thinking snapshot")
+            return
+
         if self._try_fast_move_sync(result, own_color, while_thinking=True):
             return
 
@@ -1445,6 +1454,13 @@ class WuziqiDetectorApp(tk.Tk):
         self._log_auto_play_sync_tracker("thinking", result, tracker_update)
         board = tracker_update.board
         change = tracker_update.change
+        if thinking_snapshot is not None and np.array_equal(board, thinking_snapshot):
+            self.thinking_board_change_candidate = None
+            self.thinking_visual_untrusted = False
+            self.thinking_untrusted_reason = None
+            self.last_state_detection_result = self._state_detection_result(result, board)
+            logger.info("ignored board observation matching current thinking snapshot")
+            return
         if not tracker_update.accepted:
             self.thinking_board_change_candidate = None
             self._mark_thinking_visual_untrusted(tracker_update.reason)

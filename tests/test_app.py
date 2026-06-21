@@ -1176,6 +1176,62 @@ def test_update_recommendation_fast_syncs_opponent_move_while_thinking():
     assert started[0][1] == BLACK
 
 
+def test_update_recommendation_keeps_search_when_detection_matches_thinking_snapshot():
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    empty_board = np.zeros((15, 15), dtype=np.uint8)
+    thinking_board = empty_board.copy()
+    thinking_board[7, 7] = BLACK
+    app.previous_board = empty_board.copy()
+    app.move_history = []
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=2)
+    app.recommended_move = None
+    app.recommendation_in_progress = True
+    app.recommendation_request_id = 12
+    app.pending_recommendation = None
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.thinking_board_change_candidate = ("stale", 1)
+    app.thinking_visual_untrusted = True
+    app.thinking_untrusted_reason = "low_confidence_added_stone"
+    app.thinking_board_snapshot = thinking_board.copy()
+
+    cancelled = []
+    started = []
+    app._cancel_recommendation = lambda: cancelled.append(True)
+    app._start_recommendation = lambda board, own_color, note, move_history: started.append(
+        (board.copy(), own_color, note, list(move_history))
+    )
+
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=thinking_board.copy(),
+        confidence=np.ones((15, 15), dtype=np.float32),
+    )
+
+    app._update_recommendation(result)
+    app._update_recommendation(result)
+
+    assert cancelled == []
+    assert started == []
+    assert app.recommendation_in_progress is True
+    assert app.recommendation_request_id == 12
+    assert app.thinking_board_change_candidate is None
+    assert app.thinking_visual_untrusted is False
+    assert app.thinking_untrusted_reason is None
+    assert np.array_equal(app.previous_board, empty_board)
+    assert app.move_history == []
+
+
 def test_update_recommendation_holds_repeated_board_change_while_thinking():
     class FakeColorVar:
         def get(self):
