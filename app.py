@@ -138,6 +138,15 @@ THINK_MODE_CONFIGS = {
         max_poison_candidates=0,
         allow_expanded_poison_check=False,
     ),
+    "rapfi_timed": ThinkModeConfig(
+        key="rapfi_timed",
+        label="Rapfi 限时深算",
+        engine_timeout_ms=17500,
+        total_budget_ms=19500,
+        poison_style="none",
+        max_poison_candidates=0,
+        allow_expanded_poison_check=False,
+    ),
     "fast": ThinkModeConfig(
         key="fast",
         label="快速战斗",

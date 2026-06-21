@@ -324,7 +324,13 @@ def test_settings_dialog_exposes_click_mode_switch():
     )
     assert len(think_mode_boxes) == 1
     assert think_mode_boxes[0].get("state") == "readonly"
-    assert think_mode_boxes[0].get("values") == ("Rapfi 模仿", "快速战斗", "稳健战斗", "深度分析")
+    assert think_mode_boxes[0].get("values") == (
+        "Rapfi 模仿",
+        "Rapfi 限时深算",
+        "快速战斗",
+        "稳健战斗",
+        "深度分析",
+    )
 
 
 def test_click_screen_point_uses_selected_click_mode():
@@ -2112,6 +2118,56 @@ def test_compute_recommendation_rapfi_mode_ignores_opening_book_and_uses_engine(
     assert 4500 <= engine.calls[0]["timeout_ms"] <= 5000
 
 
+def test_compute_recommendation_rapfi_timed_mode_gives_engine_near_judge_limit():
+    class FakeVar:
+        def get(self):
+            return "Rapfi 限时深算"
+
+    class FakeEngine:
+        def __init__(self):
+            self.calls = []
+
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            self.calls.append(
+                {
+                    "own_color": own_color,
+                    "timeout_ms": timeout_ms,
+                    "time_left_ms": time_left_ms,
+                    "move_history": list(move_history or []),
+                }
+            )
+            return EngineAnalysis(move=code_to_move("k10"), lines=[], candidates=[code_to_move("k10")])
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    engine = FakeEngine()
+    app.think_mode_var = FakeVar()
+    app._get_persistent_engine = lambda _path: engine
+    app._recommendation_source_text = lambda status, engine_source: engine_source or status
+    app.match_time_used_ms = 0
+
+    history = _history_from_sequence("h8h9h6i10i8")
+    board = np.zeros((15, 15), dtype=np.uint8)
+    for row, col, stone in history:
+        board[row, col] = stone
+
+    move, source, status, _urgent, engine_move, candidates, analysis = app._compute_recommendation(
+        board,
+        WHITE,
+        "engine.exe",
+        EngineSettings(thread_num=8, hash_mb=128),
+        history,
+    )
+
+    assert move == code_to_move("k10")
+    assert source == "引擎：engine.exe"
+    assert status == "engine"
+    assert engine_move == code_to_move("k10")
+    assert candidates == [code_to_move("k10")]
+    assert analysis is not None
+    assert len(engine.calls) == 1
+    assert 17000 <= engine.calls[0]["timeout_ms"] <= 17500
+
+
 def test_compute_recommendation_uses_verified_counter_book_replies():
     class FailingEngine:
         def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
@@ -2979,11 +3035,11 @@ def test_engine_constants_exist_and_sane():
     assert TOTAL_THINK_BUDGET_MS >= ENGINE_THINK_TIMEOUT_MS > 0
 
 
-def test_think_mode_configs_define_fast_balanced_and_deep_modes():
+def test_think_mode_configs_define_rapfi_fast_balanced_and_deep_modes():
     from app import DEFAULT_THINK_MODE, THINK_MODE_CONFIGS
 
     assert DEFAULT_THINK_MODE == "balanced"
-    assert set(THINK_MODE_CONFIGS) == {"rapfi", "fast", "balanced", "deep"}
+    assert set(THINK_MODE_CONFIGS) == {"rapfi", "rapfi_timed", "fast", "balanced", "deep"}
 
     rapfi = THINK_MODE_CONFIGS["rapfi"]
     assert rapfi.label == "Rapfi 模仿"
@@ -2992,6 +3048,14 @@ def test_think_mode_configs_define_fast_balanced_and_deep_modes():
     assert rapfi.poison_style == "none"
     assert rapfi.max_poison_candidates == 0
     assert rapfi.allow_expanded_poison_check is False
+
+    rapfi_timed = THINK_MODE_CONFIGS["rapfi_timed"]
+    assert rapfi_timed.label == "Rapfi 限时深算"
+    assert rapfi_timed.engine_timeout_ms == 17500
+    assert rapfi_timed.total_budget_ms == 19500
+    assert rapfi_timed.poison_style == "none"
+    assert rapfi_timed.max_poison_candidates == 0
+    assert rapfi_timed.allow_expanded_poison_check is False
 
     fast = THINK_MODE_CONFIGS["fast"]
     assert fast.label == "快速战斗"
@@ -3030,6 +3094,9 @@ def test_think_mode_config_reads_selected_label_and_falls_back_to_balanced():
 
     app.think_mode_var = FakeVar("快速战斗")
     assert app._think_mode_config().key == "fast"
+
+    app.think_mode_var = FakeVar("Rapfi 限时深算")
+    assert app._think_mode_config().key == "rapfi_timed"
 
     app.think_mode_var = FakeVar("deep")
     assert app._think_mode_config().key == "deep"

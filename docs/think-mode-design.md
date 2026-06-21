@@ -39,6 +39,7 @@ That extra review is useful, but it is too expensive for every ordinary move in 
 | Mode | Purpose | Engine Budget | Hard Budget | Poison Check | Recommended Use |
 | --- | --- | ---: | ---: | --- | --- |
 | Rapfi 模仿 | pure Rapfi baseline, closest to gomoku-calculator | 5000 ms | 9000 ms | none | comparing against Rapfi/gomoku-calculator |
+| Rapfi 限时深算 | pure Rapfi near a 20 second judge limit | 17500 ms | 19500 ms | none | strongest timed games under a 20 second limit |
 | 快速战斗 | fast practical play with cheap safeguards | 5000 ms | 9000 ms | light | timed games where speed matters |
 | 稳健战斗 | balanced automatic play | 7000 ms | 18000 ms | adaptive | default automatic play |
 | 深度分析 | review and research | 17000 ms or more | configurable / long | full | analysis, opening work, difficult positions |
@@ -53,6 +54,18 @@ Rapfi imitation should avoid app-side strategy as much as possible:
 4. Use Rapfi's returned move directly.
 
 This mode intentionally skips opening book, local threat-guard replacement, poison checks, two-ply verification, and expanded candidate rescue. Its purpose is to create a clean baseline close to `gomoku-calculator-master`.
+
+## Rapfi Timed Deep Flow
+
+Rapfi timed deep uses the same pure-engine policy as Rapfi imitation, but gives Rapfi a larger budget for strong timed games:
+
+1. If black to move on an empty board, return the center immediately.
+2. Run Rapfi once with about 17500 ms.
+3. Keep the hard app budget under 20000 ms so there is still time for detection, UI update, and clicking.
+4. Reject only illegal or occupied moves at the final move validation layer.
+5. Use Rapfi's returned move directly.
+
+This mode is intended for opponents where five-second quick play is not enough. It should not enable opening book, local threat-guard replacement, poison checks, two-ply verification, or expanded candidate rescue by default, because those features make the result less comparable to direct Rapfi play and can steal time from the engine.
 
 ## Fast Battle Flow
 
@@ -123,6 +136,15 @@ THINK_MODE_CONFIGS = {
         max_poison_candidates=0,
         allow_expanded_poison_check=False,
     ),
+    "rapfi_timed": ThinkModeConfig(
+        key="rapfi_timed",
+        label="Rapfi 限时深算",
+        engine_timeout_ms=17500,
+        total_budget_ms=19500,
+        poison_style="none",
+        max_poison_candidates=0,
+        allow_expanded_poison_check=False,
+    ),
     "fast": ThinkModeConfig(
         key="fast",
         label="快速战斗",
@@ -160,6 +182,7 @@ The exact values can be tuned after real games, but these are good starting poin
 Add a "思考模式" setting with three choices:
 
 - Rapfi 模仿
+- Rapfi 限时深算
 - 快速战斗
 - 稳健战斗
 - 深度分析
@@ -176,6 +199,7 @@ The labels should make the risk clear:
 
 - 快速战斗: speed-first practical play.
 - Rapfi 模仿: pure Rapfi baseline, closest to gomoku-calculator.
+- Rapfi 限时深算: pure Rapfi with a near-20-second timed-game budget.
 - 稳健战斗: recommended default.
 - 深度分析: research mode, may be too slow for timed play.
 
