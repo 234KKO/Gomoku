@@ -353,7 +353,9 @@ def test_settings_dialog_exposes_click_mode_switch():
         "双击落子",
         "先移到落点，红框后单击",
         "先移到落点，红框后双击",
+        "单击落子后点绿色确认",
     )
+    assert app_module._click_mode_key("单击落子后点绿色确认") == "single_confirm"
     assert len(think_mode_boxes) == 1
     assert think_mode_boxes[0].get("state") == "readonly"
     assert think_mode_boxes[0].get("values") == (
@@ -596,6 +598,10 @@ def test_auto_play_sets_confirm_pending_after_clicking_move():
         def get(self):
             return True
 
+    class FakeClickModeVar:
+        def get(self):
+            return "single_confirm"
+
     class FakeColorVar:
         def get(self):
             return "white"
@@ -619,6 +625,7 @@ def test_auto_play_sets_confirm_pending_after_clicking_move():
     app.auto_play_pending_move = None
     app.auto_play_confirm_pending = False
     app.auto_play_confirm_clicked = False
+    app.click_mode_var = FakeClickModeVar()
     app.continuous_after_id = object()
     app.last_capture_scaled_rect = (100, 200, 500, 600)
     app.last_detection_result = BoardDetectionResult(
@@ -635,6 +642,58 @@ def test_auto_play_sets_confirm_pending_after_clicking_move():
     app._maybe_auto_play_recommendation({"request_id": 12, "move": (7, 7)})
 
     assert app.auto_play_confirm_pending is True
+    assert app.auto_play_confirm_clicked is False
+
+
+def test_auto_play_does_not_set_confirm_pending_for_plain_single_click():
+    class FakeVar:
+        def get(self):
+            return True
+
+    class FakeClickModeVar:
+        def get(self):
+            return "single"
+
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    class FakeStatus:
+        def get(self):
+            return ""
+
+        def set(self, value):
+            self.value = value
+
+    intersections = np.zeros((15, 15, 2), dtype=np.float32)
+    intersections[7, 7] = [20, 30]
+    stones = np.zeros((15, 15), dtype=np.uint8)
+    stones[7, 8] = BLACK
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.auto_play_enabled_var = FakeVar()
+    app.own_color_var = FakeColorVar()
+    app.auto_played_request_id = None
+    app.auto_play_pending_move = None
+    app.auto_play_confirm_pending = False
+    app.auto_play_confirm_clicked = False
+    app.click_mode_var = FakeClickModeVar()
+    app.continuous_after_id = object()
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    app.last_detection_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=intersections,
+        stones=stones,
+    )
+    app.status_var = FakeStatus()
+    app._click_screen_point = lambda point: None
+    app._schedule_fast_redetect = lambda: None
+
+    app._maybe_auto_play_recommendation({"request_id": 12, "move": (7, 7)})
+
+    assert app.auto_play_confirm_pending is False
     assert app.auto_play_confirm_clicked is False
 
 
@@ -753,6 +812,10 @@ def test_auto_play_waits_for_own_move_confirmation_before_clicking_again():
 
 
 def test_auto_play_clicks_confirm_button_when_pending_confirmation(monkeypatch):
+    class FakeVar:
+        def get(self):
+            return "single_confirm"
+
     class FakeDetection:
         center = (40, 30)
         area = 500
@@ -764,6 +827,7 @@ def test_auto_play_clicks_confirm_button_when_pending_confirmation(monkeypatch):
     app.auto_play_confirm_clicked = False
     app.last_capture_scaled_rect = (100, 200, 500, 600)
     app.image_bgr = np.zeros((300, 300, 3), dtype=np.uint8)
+    app.click_mode_var = FakeVar()
     clicks = []
     app._click_screen_point = lambda point: clicks.append(point)
 
@@ -774,13 +838,72 @@ def test_auto_play_clicks_confirm_button_when_pending_confirmation(monkeypatch):
     assert app.auto_play_confirm_clicked is True
 
 
-def test_auto_play_confirm_button_does_not_click_when_absent(monkeypatch):
+def test_auto_play_confirm_button_is_disabled_for_plain_single_click(monkeypatch):
+    class FakeVar:
+        def get(self):
+            return "single"
+
+    class FakeDetection:
+        center = (40, 30)
+        area = 500
+        bbox = (20, 15, 40, 30)
+
     app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
     app.auto_play_pending_move = (7, 7)
     app.auto_play_confirm_pending = True
     app.auto_play_confirm_clicked = False
     app.last_capture_scaled_rect = (100, 200, 500, 600)
     app.image_bgr = np.zeros((300, 300, 3), dtype=np.uint8)
+    app.click_mode_var = FakeVar()
+    clicks = []
+    app._click_screen_point = lambda point: clicks.append(point)
+
+    monkeypatch.setattr(app_module, "detect_confirm_button", lambda image: FakeDetection())
+
+    assert app._try_auto_play_confirm_button() is False
+    assert clicks == []
+    assert app.auto_play_confirm_clicked is False
+
+
+def test_auto_play_confirm_button_is_enabled_for_confirm_click_mode(monkeypatch):
+    class FakeVar:
+        def get(self):
+            return "single_confirm"
+
+    class FakeDetection:
+        center = (40, 30)
+        area = 500
+        bbox = (20, 15, 40, 30)
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.auto_play_pending_move = (7, 7)
+    app.auto_play_confirm_pending = True
+    app.auto_play_confirm_clicked = False
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    app.image_bgr = np.zeros((300, 300, 3), dtype=np.uint8)
+    app.click_mode_var = FakeVar()
+    clicks = []
+    app._click_screen_point = lambda point: clicks.append(point)
+
+    monkeypatch.setattr(app_module, "detect_confirm_button", lambda image: FakeDetection())
+
+    assert app._try_auto_play_confirm_button() is True
+    assert clicks == [(140, 230)]
+    assert app.auto_play_confirm_clicked is True
+
+
+def test_auto_play_confirm_button_does_not_click_when_absent(monkeypatch):
+    class FakeVar:
+        def get(self):
+            return "single_confirm"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.auto_play_pending_move = (7, 7)
+    app.auto_play_confirm_pending = True
+    app.auto_play_confirm_clicked = False
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    app.image_bgr = np.zeros((300, 300, 3), dtype=np.uint8)
+    app.click_mode_var = FakeVar()
     clicks = []
     app._click_screen_point = lambda point: clicks.append(point)
 
@@ -792,6 +915,10 @@ def test_auto_play_confirm_button_does_not_click_when_absent(monkeypatch):
 
 
 def test_auto_play_confirm_button_clicks_only_once(monkeypatch):
+    class FakeVar:
+        def get(self):
+            return "single_confirm"
+
     class FakeDetection:
         center = (40, 30)
         area = 500
@@ -803,6 +930,7 @@ def test_auto_play_confirm_button_clicks_only_once(monkeypatch):
     app.auto_play_confirm_clicked = False
     app.last_capture_scaled_rect = (100, 200, 500, 600)
     app.image_bgr = np.zeros((300, 300, 3), dtype=np.uint8)
+    app.click_mode_var = FakeVar()
     clicks = []
     app._click_screen_point = lambda point: clicks.append(point)
 

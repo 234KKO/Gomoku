@@ -85,6 +85,7 @@ CLICK_MODE_OPTIONS = (
     ("double", "双击落子"),
     ("hover_then_click", "先移到落点，红框后单击"),
     ("hover_then_double_click", "先移到落点，红框后双击"),
+    ("single_confirm", "单击落子后点绿色确认"),
 )
 CLICK_MODE_LABELS = dict(CLICK_MODE_OPTIONS)
 CLICK_MODE_KEYS_BY_LABEL = {label: key for key, label in CLICK_MODE_OPTIONS}
@@ -201,6 +202,10 @@ def _click_mode_key(value: str) -> str:
 
 def _click_mode_label(value: str) -> str:
     return CLICK_MODE_LABELS[_click_mode_key(value)]
+
+
+def _click_mode_uses_confirm_button(value: str) -> bool:
+    return _click_mode_key(value) == "single_confirm"
 
 
 def _default_opening_book() -> OpeningBook:
@@ -1130,10 +1135,17 @@ class WuziqiDetectorApp(tk.Tk):
         logger.info("pending auto play retried move=%s point=%s", move, point)
         self._schedule_fast_redetect()
 
+    def _auto_play_confirm_click_mode_enabled(self):
+        click_mode_var = self.__dict__.get("click_mode_var")
+        click_mode = click_mode_var.get() if click_mode_var is not None else "single"
+        return _click_mode_uses_confirm_button(click_mode)
+
     def _try_auto_play_confirm_button(self):
         if not self.__dict__.get("auto_play_confirm_pending"):
             return False
         if self.__dict__.get("auto_play_confirm_clicked"):
+            return False
+        if not self._auto_play_confirm_click_mode_enabled():
             return False
         detection = detect_confirm_button(self.__dict__.get("image_bgr"))
         point = screen_point_for_confirm_button(detection, self.__dict__.get("last_capture_scaled_rect"))
@@ -1666,7 +1678,7 @@ class WuziqiDetectorApp(tk.Tk):
 
         self.auto_played_request_id = request_id
         self.auto_play_pending_move = move
-        self.auto_play_confirm_pending = True
+        self.auto_play_confirm_pending = self._auto_play_confirm_click_mode_enabled()
         self.auto_play_confirm_clicked = False
         logger.info("auto_play_sync clicked request_id=%s move=%s point=%s pending_move=%s", request_id, move, point, self.auto_play_pending_move)
         logger.info("auto play clicked request_id=%s move=%s point=%s", request_id, move, point)
