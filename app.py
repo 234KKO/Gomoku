@@ -66,11 +66,6 @@ from wuziqi_detector.services.recommendation.pipeline import (
     RecommendationContext,
     compute_recommendation as compute_recommendation_service,
 )
-from wuziqi_detector.services.recommendation.poison_guard import (
-    move_is_poisoned,
-    select_non_poisoned_engine_move,
-    two_ply_candidate_result,
-)
 from wuziqi_detector.services.sync.board_sync import (
     decide_thinking_board_observation,
     expected_next_color as sync_expected_next_color,
@@ -245,55 +240,6 @@ def screen_point_for_confirm_button(detection, capture_scaled_rect):
     left, top, _right, _bottom = capture_scaled_rect
     x, y = detection.center
     return int(round(left + float(x))), int(round(top + float(y)))
-
-
-def _ordered_poison_check_candidates(board, engine_move, candidates):
-    ordered: list[tuple[int, int]] = []
-    for move in [engine_move, *(candidates or [])]:
-        if move is None or move in ordered:
-            continue
-        row, col = move
-        if 0 <= row < board.shape[0] and 0 <= col < board.shape[1] and board[row, col] == 0:
-            ordered.append(move)
-        if len(ordered) >= MAX_POISON_CHECK_CANDIDATES:
-            break
-    return ordered
-
-
-def _limit_moves(moves, limit):
-    if limit is None:
-        return moves
-    return moves[: max(0, limit)]
-
-
-def _expanded_poison_check_candidates(board, excluded_moves):
-    occupied = np.argwhere(board != 0)
-    if occupied.size == 0:
-        return []
-
-    candidates: set[tuple[int, int]] = set()
-    for row, col in occupied:
-        row = int(row)
-        col = int(col)
-        for delta_row in range(-2, 3):
-            for delta_col in range(-2, 3):
-                next_row = row + delta_row
-                next_col = col + delta_col
-                if 0 <= next_row < board.shape[0] and 0 <= next_col < board.shape[1]:
-                    move = (next_row, next_col)
-                    if board[move] == 0 and move not in excluded_moves:
-                        candidates.add(move)
-
-    center = (board.shape[0] // 2, board.shape[1] // 2)
-
-    def score(move):
-        row, col = move
-        return (
-            (row - center[0]) ** 2 + (col - center[1]) ** 2,
-            row * board.shape[1] + col,
-        )
-
-    return sorted(candidates, key=score)[:MAX_EXPANDED_POISON_CHECK_CANDIDATES]
 
 
 def _append_move_history(move_history, move, color):
@@ -1537,89 +1483,6 @@ class WuziqiDetectorApp(tk.Tk):
                 engine_path, timeout_ms=ENGINE_THINK_TIMEOUT_MS
             )
         return self._persistent_engine
-
-    def _two_ply_candidate_result(
-        self,
-        simulated,
-        own_color,
-        opponent,
-        engine,
-        settings,
-        candidate,
-        simulated_history,
-        opponent_analysis,
-        deadline,
-        log_prefix,
-        self_check_timeout_ms,
-    ) -> tuple[int | None, int | None]:
-        return two_ply_candidate_result(
-            simulated,
-            own_color,
-            opponent,
-            engine,
-            settings,
-            candidate,
-            simulated_history,
-            opponent_analysis,
-            deadline,
-            log_prefix,
-            self_check_timeout_ms,
-            match_time_used_ms=self.match_time_used_ms,
-        )
-
-    def _select_non_poisoned_engine_move(
-        self,
-        board,
-        own_color,
-        engine,
-        settings,
-        engine_move,
-        candidates,
-        move_history,
-        deadline,
-        max_poison_candidates=MAX_POISON_CHECK_CANDIDATES,
-        allow_expanded_poison_check=True,
-    ):
-        def app_two_ply_candidate_result(*args, match_time_used_ms=None, **kwargs):
-            return self._two_ply_candidate_result(*args, **kwargs)
-
-        return select_non_poisoned_engine_move(
-            board,
-            own_color,
-            engine,
-            settings,
-            engine_move,
-            candidates,
-            move_history,
-            deadline,
-            max_poison_candidates=max_poison_candidates,
-            allow_expanded_poison_check=allow_expanded_poison_check,
-            match_time_used_ms=self.match_time_used_ms,
-            two_ply_candidate_result=app_two_ply_candidate_result,
-        )
-
-    def _move_is_poisoned(
-        self,
-        board,
-        own_color,
-        engine,
-        settings,
-        move,
-        move_history,
-        deadline,
-        log_prefix,
-    ):
-        return move_is_poisoned(
-            board,
-            own_color,
-            engine,
-            settings,
-            move,
-            move_history,
-            deadline,
-            log_prefix,
-            match_time_used_ms=self.match_time_used_ms,
-        )
 
     def _compute_recommendation(self, board, own_color, engine_path, settings, move_history=None):
         context = RecommendationContext(

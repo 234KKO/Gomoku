@@ -49,6 +49,25 @@ def _expanded_poison_check_candidates(board, excluded_moves):
     return sorted(candidates, key=score)[: app_helpers.MAX_EXPANDED_POISON_CHECK_CANDIDATES]
 
 
+def _ordered_poison_check_candidates(board, engine_move, candidates, max_candidates):
+    ordered: list[tuple[int, int]] = []
+    for move in [engine_move, *(candidates or [])]:
+        if move is None or move in ordered:
+            continue
+        row, col = move
+        if 0 <= row < board.shape[0] and 0 <= col < board.shape[1] and board[row, col] == 0:
+            ordered.append(move)
+        if len(ordered) >= max_candidates:
+            break
+    return ordered
+
+
+def _limit_moves(moves, limit):
+    if limit is None:
+        return moves
+    return moves[: max(0, limit)]
+
+
 def two_ply_candidate_result(
     simulated,
     own_color,
@@ -125,8 +144,13 @@ def select_non_poisoned_engine_move(
     app_helpers = _app_helpers()
     if max_poison_candidates is None:
         max_poison_candidates = app_helpers.MAX_POISON_CHECK_CANDIDATES
-    ordered_candidates = app_helpers._limit_moves(
-        app_helpers._ordered_poison_check_candidates(board, engine_move, candidates),
+    ordered_candidates = _limit_moves(
+        _ordered_poison_check_candidates(
+            board,
+            engine_move,
+            candidates,
+            app_helpers.MAX_POISON_CHECK_CANDIDATES,
+        ),
         max_poison_candidates,
     )
     if not ordered_candidates:
