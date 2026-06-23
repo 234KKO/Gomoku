@@ -121,6 +121,45 @@ def test_sample_board_state_reuses_locked_grid_geometry():
     assert sampled.stones[7, 8] == 1
 
 
+def test_sample_board_state_rejects_locked_grid_outside_current_image():
+    image, _margin, _end = make_synthetic_board(size=720)
+    locked = detect_board(image)
+    assert locked.found is True
+
+    smaller_frame = np.full((360, 360, 3), (202, 176, 118), dtype=np.uint8)
+
+    sampled = sample_board_state(smaller_frame, locked)
+
+    assert sampled.found is False
+    assert sampled.method == "sampled_out_of_bounds"
+
+
+def test_sample_board_state_rejects_new_platform_frame_after_old_board_lock():
+    old_board = cv2.imread(r"img/image copy 5.png")
+    new_platform_frame = cv2.imread(r"img/image copy 4.png")
+    assert old_board is not None
+    assert new_platform_frame is not None
+    locked = detect_board(old_board)
+    assert locked.found is True
+
+    sampled = sample_board_state(new_platform_frame, locked)
+
+    assert sampled.found is False
+    assert sampled.method == "sampled_out_of_bounds"
+
+
+def test_detect_board_finds_new_platform_board_when_cropped_to_region():
+    image = cv2.imread(r"img/image copy 4.png")
+    assert image is not None
+    crop = image[:, 450:]
+
+    result = detect_board(crop)
+
+    assert result.found is True
+    assert result.intersections.shape == (15, 15, 2)
+    assert int(np.count_nonzero(result.stones == 1)) == 3
+
+
 def test_sample_board_state_uses_locked_intersections_without_grid_search():
     clean, margin, end = make_synthetic_board()
     reference = detect_board(clean)

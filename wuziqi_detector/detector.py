@@ -351,6 +351,31 @@ def sample_board_state(image: np.ndarray, locked_result: BoardDetectionResult) -
     if not locked_result.found or locked_result.intersections.size == 0:
         logger.debug("sample_board_state invalid locked result")
         return BoardDetectionResult(False, [], [], np.empty((0, 0, 2), dtype=np.float32), method="sampled_invalid")
+    height, width = image.shape[:2]
+    xs = locked_result.intersections[:, :, 0]
+    ys = locked_result.intersections[:, :, 1]
+    if (
+        float(np.min(xs)) < 0
+        or float(np.max(xs)) >= width
+        or float(np.min(ys)) < 0
+        or float(np.max(ys)) >= height
+    ):
+        logger.debug(
+            "sample_board_state locked grid outside current frame frame_shape=%s x_range=(%.1f, %.1f) y_range=(%.1f, %.1f)",
+            image.shape,
+            float(np.min(xs)),
+            float(np.max(xs)),
+            float(np.min(ys)),
+            float(np.max(ys)),
+        )
+        return BoardDetectionResult(
+            False,
+            list(locked_result.horizontal_lines),
+            list(locked_result.vertical_lines),
+            np.empty((0, 0, 2), dtype=np.float32),
+            locked_result.debug_edges,
+            "sampled_out_of_bounds",
+        )
 
     stones = _detect_stones(
         image,
