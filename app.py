@@ -61,6 +61,7 @@ from wuziqi_detector.opening_book import (
     load_counter_book_entries,
 )
 from wuziqi_detector.screen_capture import crop_scaled_region, normalize_rect, pil_image_to_bgr, scale_rect
+from wuziqi_detector.services.auto_play import detect_confirm_button
 from wuziqi_detector.services.recommendation.pipeline import (
     RecommendationContext,
     compute_recommendation as compute_recommendation_service,
@@ -235,6 +236,14 @@ def screen_point_for_board_move(result, move, capture_scaled_rect):
 
     left, top, _right, _bottom = capture_scaled_rect
     x, y = result.intersections[row, col]
+    return int(round(left + float(x))), int(round(top + float(y)))
+
+
+def screen_point_for_confirm_button(detection, capture_scaled_rect):
+    if detection is None or capture_scaled_rect is None:
+        return None
+    left, top, _right, _bottom = capture_scaled_rect
+    x, y = detection.center
     return int(round(left + float(x))), int(round(top + float(y)))
 
 
@@ -436,6 +445,8 @@ class WuziqiDetectorApp(tk.Tk):
         self.continuous_interval_ms = 300
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
+        self.auto_play_confirm_pending = False
+        self.auto_play_confirm_clicked = False
         self.previous_board = None
         self.move_history = []
         self.engine_path = None
@@ -620,6 +631,8 @@ class WuziqiDetectorApp(tk.Tk):
         self._reset_board_tracker()
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
+        self.auto_play_confirm_pending = False
+        self.auto_play_confirm_clicked = False
         self.thinking_board_change_candidate = None
         self._clear_thinking_visual_trust_state()
         self.move_history = []
@@ -851,6 +864,8 @@ class WuziqiDetectorApp(tk.Tk):
         self._reset_board_tracker()
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
+        self.auto_play_confirm_pending = False
+        self.auto_play_confirm_clicked = False
         self.thinking_board_change_candidate = None
         self._clear_thinking_visual_trust_state()
         self.status_var.set("请在屏幕上拖拽框选五子棋棋盘区域。")
@@ -1128,6 +1143,8 @@ class WuziqiDetectorApp(tk.Tk):
         self.engine_analysis = None
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
+        self.auto_play_confirm_pending = False
+        self.auto_play_confirm_clicked = False
         self.thinking_board_change_candidate = None
         self._clear_thinking_visual_trust_state()
 
@@ -1164,6 +1181,30 @@ class WuziqiDetectorApp(tk.Tk):
             return
         logger.info("pending auto play retried move=%s point=%s", move, point)
         self._schedule_fast_redetect()
+
+    def _try_auto_play_confirm_button(self):
+        if not self.__dict__.get("auto_play_confirm_pending"):
+            return False
+        if self.__dict__.get("auto_play_confirm_clicked"):
+            return False
+        detection = detect_confirm_button(self.__dict__.get("image_bgr"))
+        point = screen_point_for_confirm_button(detection, self.__dict__.get("last_capture_scaled_rect"))
+        if point is None:
+            logger.info("auto_play_confirm button not found pending_move=%s", self.__dict__.get("auto_play_pending_move"))
+            return False
+        try:
+            self._click_screen_point(point)
+        except Exception as exc:
+            logger.exception("auto_play_confirm click failed: %s", exc)
+            return False
+        self.auto_play_confirm_clicked = True
+        logger.info(
+            "auto_play_confirm clicked point=%s pending_move=%s area=%s",
+            point,
+            self.__dict__.get("auto_play_pending_move"),
+            getattr(detection, "area", None),
+        )
+        return True
 
     def _is_obstructed_board_change(self, change):
         if self.previous_board is None:
@@ -1910,6 +1951,8 @@ class WuziqiDetectorApp(tk.Tk):
         self.auto_played_request_id = None
         if not self.auto_play_enabled_var.get():
             self.auto_play_pending_move = None
+            self.auto_play_confirm_pending = False
+            self.auto_play_confirm_clicked = False
         enabled = self.auto_play_enabled_var.get()
         logger.info("auto play changed enabled=%s", enabled)
         if enabled:
