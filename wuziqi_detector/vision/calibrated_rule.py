@@ -14,6 +14,7 @@ EMPTY = 0
 BLACK = 1
 WHITE = 2
 UNKNOWN = 3
+STONE_FLOOD_MIN_OCCUPANCY_RATIO = 0.50
 
 
 @dataclass(frozen=True)
@@ -31,9 +32,9 @@ class CellEvidence:
             confidence = min(0.99, 0.70 + float(self.dark_ratio) * 0.35)
             return BLACK, np.float32(confidence)
         if (
-            self.bright_ratio > 0.26
-            and self.dark_ratio < 0.40
-            and self.mean_value > 160.0
+            self.bright_ratio > 0.55
+            and self.dark_ratio < 0.20
+            and self.mean_value > 215.0
         ):
             confidence = min(0.99, 0.65 + float(self.bright_ratio) * 0.35)
             return WHITE, np.float32(confidence)
@@ -216,27 +217,30 @@ class CalibratedRuleVision:
             and grid_result.stones is not None
             and self._grid_matches_saved_quad(grid_result, quad)
         ):
-            confidence = np.ones(grid_result.stones.shape, dtype=np.float32)
-            unknown_mask = grid_result.stones == UNKNOWN
-            confidence[unknown_mask] = 0.0
             self._locked_grid_result = grid_result
-            return BoardObservation(
-                found=True,
-                stones=grid_result.stones.copy(),
-                confidence=confidence,
-                unknown_mask=unknown_mask,
-                board_quad=quad.copy(),
-                frame_id=self._frame_id,
-                source="calibrated_rule",
-                debug_image=grid_result.debug_edges,
-                intersections=grid_result.intersections.copy() if grid_result.intersections is not None else None,
-                horizontal_lines=list(grid_result.horizontal_lines),
-                vertical_lines=list(grid_result.vertical_lines),
-                method="calibrated_rule_opencv_grid",
+            return self._observation_from_grid_result(grid_result, quad)
+
+        if (
+            grid_result.found
+            and grid_result.stones is not None
+            and not self._quad_fits_frame(quad, frame_bgr.shape)
+        ):
+            self._locked_grid_result = grid_result
+            return self._observation_from_grid_result(
+                grid_result,
+                self._quad_from_grid_result(grid_result),
             )
 
         normalized = self.normalizer.normalize(frame_bgr, quad)
         prediction = self.sampler.sample(normalized)
+        if (
+            grid_result.found
+            and grid_result.stones is not None
+            and self._is_single_color_flood(prediction.stones)
+            and not self._is_single_color_flood(grid_result.stones)
+        ):
+            self._locked_grid_result = grid_result
+            return self._observation_from_grid_result(grid_result, self._quad_from_grid_result(grid_result))
         self._locked_grid_result = None
         return BoardObservation(
             found=True,
@@ -249,6 +253,49 @@ class CalibratedRuleVision:
             normalized_image=normalized,
             intersections=self._project_standard_intersections(quad),
             method="calibrated_rule",
+        )
+
+    def _observation_from_grid_result(self, grid_result, quad: np.ndarray) -> BoardObservation:
+        confidence = np.ones(grid_result.stones.shape, dtype=np.float32)
+        unknown_mask = grid_result.stones == UNKNOWN
+        confidence[unknown_mask] = 0.0
+        return BoardObservation(
+            found=True,
+            stones=grid_result.stones.copy(),
+            confidence=confidence,
+            unknown_mask=unknown_mask,
+            board_quad=quad.copy(),
+            frame_id=self._frame_id,
+            source="calibrated_rule",
+            debug_image=grid_result.debug_edges,
+            intersections=grid_result.intersections.copy() if grid_result.intersections is not None else None,
+            horizontal_lines=list(grid_result.horizontal_lines),
+            vertical_lines=list(grid_result.vertical_lines),
+            method="calibrated_rule_opencv_grid",
+        )
+
+    def _quad_fits_frame(self, quad: np.ndarray, frame_shape: tuple[int, ...]) -> bool:
+        height, width = int(frame_shape[0]), int(frame_shape[1])
+        points = np.asarray(quad, dtype=np.float32)
+        if points.shape != (4, 2):
+            return False
+        return bool(
+            np.all(points[:, 0] >= 0)
+            and np.all(points[:, 1] >= 0)
+            and np.all(points[:, 0] <= width - 1)
+            and np.all(points[:, 1] <= height - 1)
+        )
+
+    def _quad_from_grid_result(self, grid_result) -> np.ndarray:
+        intersections = np.asarray(grid_result.intersections, dtype=np.float32)
+        return np.array(
+            [
+                intersections[0, 0],
+                intersections[0, -1],
+                intersections[-1, -1],
+                intersections[-1, 0],
+            ],
+            dtype=np.float32,
         )
 
     def _grid_matches_saved_quad(self, grid_result, quad: np.ndarray) -> bool:
@@ -312,8 +359,10 @@ class CalibratedRuleVision:
         )
 
     def _is_single_color_flood(self, stones: np.ndarray) -> bool:
-        non_empty = stones[stones != EMPTY]
-        if non_empty.size == 0:
+        known_mask = (stones == BLACK) | (stones == WHITE)
+        non_empty = stones[known_mask]
+        minimum = max(12, int(stones.size * STONE_FLOOD_MIN_OCCUPANCY_RATIO))
+        if non_empty.size < minimum:
             return False
         return bool(np.all(non_empty == non_empty[0]))
 

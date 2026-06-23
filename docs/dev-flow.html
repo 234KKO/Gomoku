@@ -1,0 +1,239 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>五子棋工具 · 开发逻辑流程图</title>
+<style>
+  :root{
+    --bg:#0f1115; --panel:#171a21; --ink:#e8eaed; --muted:#9aa3b2;
+    --line:#3a414f; --accent:#4f8cff; --green:#36c08a; --amber:#e0a93b;
+    --red:#e0625f; --purple:#9b7bff; --cyan:#3fb8c4;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;line-height:1.5}
+  header{padding:28px 32px 8px}
+  h1{margin:0 0 6px;font-size:22px}
+  header p{margin:0;color:var(--muted);font-size:13px}
+  .legend{display:flex;flex-wrap:wrap;gap:14px;padding:14px 32px 22px;font-size:12px;color:var(--muted)}
+  .legend span{display:inline-flex;align-items:center;gap:6px}
+  .dot{width:12px;height:12px;border-radius:3px;display:inline-block}
+  .wrap{padding:0 32px 60px;max-width:1180px;margin:0 auto}
+  .lane{background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    padding:20px 22px 26px;margin:22px 0}
+  .lane>h2{margin:0 0 4px;font-size:16px;display:flex;align-items:center;gap:10px}
+  .lane>.sub{margin:0 0 18px;color:var(--muted);font-size:12.5px}
+  .tag{font-size:11px;color:var(--muted);border:1px solid var(--line);
+    border-radius:20px;padding:2px 10px}
+  .flow{display:flex;flex-direction:column;align-items:center;gap:0}
+  .node{background:#1d2230;border:1px solid var(--line);border-radius:10px;
+    padding:10px 16px;min-width:230px;max-width:560px;text-align:center;position:relative}
+  .node .t{font-size:14px;font-weight:600}
+  .node .d{font-size:11.5px;color:var(--muted);margin-top:3px}
+  .node code{background:#0d1017;color:#9fd0ff;padding:1px 6px;border-radius:5px;font-size:11px}
+  .arrow{width:2px;height:26px;background:var(--line);position:relative}
+  .arrow::after{content:"";position:absolute;bottom:-1px;left:-4px;
+    border-left:5px solid transparent;border-right:5px solid transparent;
+    border-top:7px solid var(--line)}
+  .arrow.lbl::before{content:attr(data-l);position:absolute;left:10px;top:4px;
+    white-space:nowrap;font-size:11px;color:var(--amber)}
+  .branch{display:flex;gap:24px;justify-content:center;flex-wrap:wrap;width:100%}
+  .col{display:flex;flex-direction:column;align-items:center}
+  .start{border-color:var(--accent);background:#16233d}
+  .vision{border-color:var(--purple)}
+  .safety{border-color:var(--red)}
+  .track{border-color:var(--cyan)}
+  .decide{border-color:var(--amber)}
+  .out{border-color:var(--green);background:#143026}
+  .diamond .t::before{content:"◆ ";color:var(--amber)}
+  .files{font-size:11px;color:#6f7b8d;margin-top:5px}
+  .note{background:#12161e;border-left:3px solid var(--accent);border-radius:6px;
+    padding:10px 14px;margin:14px 0 0;font-size:12.5px;color:var(--muted)}
+  .note b{color:var(--ink)}
+</style>
+</head>
+<body>
+<header>
+  <h1>五子棋检测 + 半自动对战工具 · 开发逻辑流程图</h1>
+  <p>两条主线：① 在线实时对战循环（截图→视觉→追踪→决策→落子）；② 离线开局库构建流水线（扫描→自对弈→分诊→反库）。</p>
+</header>
+
+<div class="legend">
+  <span><i class="dot" style="background:var(--accent)"></i>入口 / 截图</span>
+  <span><i class="dot" style="background:var(--purple)"></i>视觉识别</span>
+  <span><i class="dot" style="background:var(--red)"></i>安全防护</span>
+  <span><i class="dot" style="background:var(--cyan)"></i>棋盘追踪</span>
+  <span><i class="dot" style="background:var(--amber)"></i>决策 / 判断</span>
+  <span><i class="dot" style="background:var(--green)"></i>输出 / 落子</span>
+</div>
+
+<div class="wrap">
+
+  <!-- LANE 1 -->
+  <div class="lane">
+    <h2>① 在线实时对战循环 <span class="tag">app.py · _run_continuous_detection</span></h2>
+    <p class="sub">框选棋盘区域后，每帧循环执行。目标：把屏幕上的真实棋局可信地同步到内部状态，再产出推荐落点。</p>
+
+    <div class="flow">
+      <div class="node start"><div class="t">框选屏幕区域 / 选择图片</div>
+        <div class="d">保存区域，启动持续截图循环</div>
+        <div class="files">capture_tracked_region()</div></div>
+      <div class="arrow"></div>
+
+      <div class="node start"><div class="t">屏幕截图</div>
+        <div class="d"><code>ImageGrab.grab</code> 抓取追踪区域</div>
+        <div class="files">screen_capture.py</div></div>
+      <div class="arrow"></div>
+
+      <div class="node safety diamond"><div class="t">采集伪影防护</div>
+        <div class="d">全黑帧 <code>is_degenerate_capture</code> → 重试2次<br>仍坏则<b>跳过本帧、保持循环</b>，不污染追踪器</div>
+        <div class="files">screen_capture.py / app.py</div></div>
+      <div class="arrow"></div>
+
+      <div class="node vision"><div class="t">视觉识别 VisionEngine.observe</div>
+        <div class="d">后端择优：<code>ONNX patch</code> → <code>标定规则</code> → <code>legacy OpenCV</code><br>输出 15×15 棋盘 + 置信度 + unknown 点</div>
+        <div class="files">vision/engine.py · calibrated_rule.py · point_classifier.py</div></div>
+      <div class="arrow"></div>
+
+      <div class="node safety diamond"><div class="t">棋子数结构防护</div>
+        <div class="d"><code>is_impossible_stone_flood</code>：单色≥30 且 |黑-白|&gt;8<br>判定为暗帧/洗白伪影 → <b>reset_lock + 丢帧</b></div>
+        <div class="files">board_safety.py</div></div>
+      <div class="arrow"></div>
+
+      <div class="node track"><div class="t">棋盘追踪 BoardTracker.observe</div>
+        <div class="d">与上一帧 diff → 分类变化（新局/对方落子/遮挡）<br>遮挡/低置信/动画 → unknown 合并，等稳定</div>
+        <div class="files">board_tracker.py · game_logic.classify_board_change</div></div>
+      <div class="arrow lbl" data-l="变化可信?"></div>
+
+      <div class="node track diamond"><div class="t">落子确认门</div>
+        <div class="d">普通变化需<b>连续两帧一致</b>才提交；<br>硬拒绝恢复后的单步合法落子可跳过确认</div>
+        <div class="files">_requires_move_confirmation / _recovery_requires_confirmation</div></div>
+      <div class="arrow lbl" data-l="提交可信棋盘"></div>
+
+      <div class="node track"><div class="t">更新 committed_board + move_history</div>
+        <div class="d">右侧棋盘渲染此状态；据此统计黑白子做轮次判定</div>
+        <div class="files">board_render.py · update_move_history</div></div>
+      <div class="arrow"></div>
+
+      <div class="node decide diamond"><div class="t">是否轮到我方?</div>
+        <div class="d"><code>_is_own_turn(board, own_color)</code><br>对比黑白子数与"我方颜色(black/white)"</div></div>
+
+      <div class="branch" style="margin-top:14px">
+        <div class="col">
+          <div class="node" style="border-color:var(--muted)"><div class="t">否 · 等待对方</div>
+            <div class="d">继续下一帧循环</div></div>
+        </div>
+        <div class="col">
+          <div class="arrow lbl" data-l="是" style="height:14px"></div>
+          <div class="node decide"><div class="t">启动推荐线程 _start_recommendation</div>
+            <div class="d">后台线程思考，UI 不阻塞</div>
+            <div class="files">_recommendation_worker → _compute_recommendation</div></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="note"><b>同源 Bug 经验：</b>视觉把白子误判为遮挡 / 暗帧 flood，会让 committed_board 冻结 → 右侧青板停滞（症状1）+ 黑白数奇偶卡死导致轮次反转、对方落子后不思考（症状2）。两症状同源，先查 <code>logs/wuziqi_detector.log</code> 的 <code>reason=</code> 分布，再决定改截图层还是分类层。</div>
+  </div>
+
+  <!-- LANE 2: decision -->
+  <div class="lane">
+    <h2>② 推荐落点决策管线 <span class="tag">app.py · _compute_recommendation</span></h2>
+    <p class="sub">按 think_mode 的 poison_style 分级。优先用战术兜底与开局库抢答，否则交给引擎并做"毒手"自检，最后用反库过滤。</p>
+
+    <div class="flow">
+      <div class="node decide diamond"><div class="t">空盘且我方执黑?</div>
+        <div class="d">是 → 直接走天元 <code>opening_center</code></div></div>
+      <div class="arrow"></div>
+
+      <div class="node decide"><div class="t">战术预兜底 tactical_recommendation</div>
+        <div class="d">立即成五 / 堵对方成五 / 关键威胁<br>命中（status≠fallback）则直接返回</div>
+        <div class="files">game_logic.tactical_recommendation</div></div>
+      <div class="arrow"></div>
+
+      <div class="node decide"><div class="t">开局库抢答 _opening_book_move</div>
+        <div class="d">命中已验证开局走法 → 直接返回</div>
+        <div class="files">opening_book.py</div></div>
+      <div class="arrow"></div>
+
+      <div class="node decide"><div class="t">引擎分析 PersistentGomocupEngine.analyze</div>
+        <div class="d">Gomocup/Piskvork 协议；返回最佳手 + 候选 + 评分<br>预算受 think_mode / 比赛时间约束</div>
+        <div class="files">engine.py · Rapfi-engine</div></div>
+      <div class="arrow"></div>
+
+      <div class="node decide diamond"><div class="t">毒手自检 _select_non_poisoned_engine_move</div>
+        <div class="d">两层(two-ply)模拟对手最强应手；<br>若导致被强杀则换候选</div></div>
+      <div class="arrow"></div>
+
+      <div class="node decide"><div class="t">战术守门复核 tactical_recommendation(engine_move)</div>
+        <div class="d">用引擎手做基准，再次校验是否漏防</div></div>
+      <div class="arrow lbl" data-l="final_move"></div>
+
+      <div class="node safety diamond"><div class="t">反库过滤 _anti_book_blocks_move</div>
+        <div class="d">命中被毒化走法 → 弃用，回退引擎手或置空<br>再做一次 final_poison_check</div>
+        <div class="files">anti_book.jsonl · opening_book.is_anti_move</div></div>
+      <div class="arrow"></div>
+
+      <div class="branch">
+        <div class="col">
+          <div class="node out"><div class="t">输出推荐落点</div>
+            <div class="d">UI 文本 + 棋盘蓝色标记 + 来源说明</div></div>
+          <div class="arrow lbl" data-l="若开启自动落子"></div>
+          <div class="node out"><div class="t">自动落子 _maybe_auto_play_recommendation</div>
+            <div class="d">换算屏幕坐标 → 点击（单击/悬停/双击）<br>记 pending_move，下帧确认是否生效</div>
+            <div class="files">click_screen_point · _release_auto_play_pending_if_observed</div></div>
+        </div>
+        <div class="col">
+          <div class="node" style="border-color:var(--muted)"><div class="t">无引擎时的保底策略</div>
+            <div class="d">优先成五 → 堵对方成五 → 中心附近空位</div>
+            <div class="files">game_logic.choose_fallback_move</div></div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- LANE 3: offline -->
+  <div class="lane">
+    <h2>③ 离线开局库 / 反库构建流水线 <span class="tag">task.md · *_book.py · selfplay.py</span></h2>
+    <p class="sub">批量挖掘"白方意外手"，自对弈反复确认，分诊后把坏走法写入反库，并用回归测试守护。每个 batch 是一个检查点。</p>
+
+    <div class="flow">
+      <div class="node start"><div class="t">候选开局行</div>
+        <div class="d">opening / black3 / white4 / black5 / verdict</div>
+        <div class="files">data/books/opening_26_target_batchN.jsonl</div></div>
+      <div class="arrow"></div>
+
+      <div class="node decide"><div class="t">扫描 white_surprise_book.py</div>
+        <div class="d">用引擎评估候选，产出 pending + audit + confirm jobs</div></div>
+      <div class="arrow"></div>
+
+      <div class="node decide"><div class="t">自对弈确认 selfplay.py</div>
+        <div class="d">对 confirm jobs 跑 Rapfi 自对弈，逐步加深 plies/超时</div></div>
+      <div class="arrow lbl" data-l="循环加深"></div>
+
+      <div class="node decide diamond"><div class="t">分诊 triage_selfplay.py</div>
+        <div class="d">confirm → reconfirm → final_confirm<br>分类：Avoid / Survivor / Promising</div></div>
+
+      <div class="branch" style="margin-top:14px">
+        <div class="col">
+          <div class="node out"><div class="t">Avoid For Now → 写入反库</div>
+            <div class="d">anti_book.jsonl + white_offbeat_book_rejected.jsonl</div></div>
+          <div class="arrow"></div>
+          <div class="node out"><div class="t">回归测试守护(TDD)</div>
+            <div class="d">先红后绿：新增 (prefix, bad_move) 断言</div>
+            <div class="files">tests/test_opening_book.py</div></div>
+        </div>
+        <div class="col">
+          <div class="node" style="border-color:var(--muted)"><div class="t">Promising 强杀候选</div>
+            <div class="d">记录但不入库；不阻塞 batch 完成</div></div>
+        </div>
+      </div>
+      <div class="arrow" style="margin-top:14px"></div>
+      <div class="node out"><div class="t">反库回到管线② 的 _anti_book_blocks_move</div>
+        <div class="d">线上对战即可规避这些被毒化走法（闭环）</div></div>
+    </div>
+  </div>
+
+</div>
+</body>
+</html>

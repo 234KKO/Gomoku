@@ -13,7 +13,7 @@ def render_trusted_board(
     size: int = 520,
 ) -> np.ndarray:
     size = max(240, int(size))
-    image = np.full((size, size, 3), (204, 178, 119), dtype=np.uint8)
+    image = np.full((size, size, 3), (119, 178, 204), dtype=np.uint8)
     margin = max(24, int(round(size * 0.08)))
     grid_size = board.shape[0] if board is not None else 15
     step = (size - margin * 2) / (grid_size - 1)

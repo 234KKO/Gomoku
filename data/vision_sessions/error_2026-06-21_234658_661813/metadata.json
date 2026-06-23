@@ -1,0 +1,11 @@
+{
+  "reason": "manual_error_export",
+  "mode": "auto",
+  "frame_id": null,
+  "image": "frame.png",
+  "exported_at": "2026-06-21T15:46:58.683997+00:00",
+  "found": true,
+  "method": "calibrated_rule_opencv_grid",
+  "horizontal_count": 15,
+  "vertical_count": 15
+}

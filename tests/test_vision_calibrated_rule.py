@@ -1,6 +1,7 @@
 import cv2
 import numpy as np
 
+from wuziqi_detector.detector import BoardDetectionResult
 from wuziqi_detector.vision.calibrated_rule import (
     BLACK,
     CalibratedRuleVision,
@@ -41,6 +42,49 @@ def _draw_grid_frame(size: int = 180, start: int = 20, end: int = 160) -> tuple[
         cv2.line(frame, (point, start), (point, end), (90, 80, 65), 2, cv2.LINE_AA)
         cv2.line(frame, (start, point), (end, point), (90, 80, 65), 2, cv2.LINE_AA)
     return frame, lines
+
+
+def _draw_glare_frame(size: int = 420, start: int = 30, end: int = 390) -> tuple[np.ndarray, np.ndarray]:
+    frame = np.full((size, size, 3), (170, 190, 150), dtype=np.uint8)
+    lines = np.linspace(start, end, 15, dtype=np.float32)
+    cv2.ellipse(
+        frame,
+        ((start + end) // 2 + 60, (start + end) // 2 + 35),
+        (145, 92),
+        0,
+        0,
+        360,
+        (238, 238, 230),
+        -1,
+        cv2.LINE_AA,
+    )
+    for value in lines:
+        point = int(round(float(value)))
+        cv2.line(frame, (start, point), (end, point), (90, 80, 65), 2, cv2.LINE_AA)
+        cv2.line(frame, (point, start), (point, end), (90, 80, 65), 2, cv2.LINE_AA)
+
+    for row, col, color in ((7, 7, BLACK), (8, 6, BLACK), (8, 8, WHITE)):
+        center = (int(round(float(lines[col]))), int(round(float(lines[row]))))
+        if color == BLACK:
+            cv2.circle(frame, center, 13, (15, 15, 15), -1, cv2.LINE_AA)
+        else:
+            cv2.circle(frame, center, 15, (80, 80, 80), -1, cv2.LINE_AA)
+            cv2.circle(frame, center, 13, (245, 245, 245), -1, cv2.LINE_AA)
+
+    return frame, lines
+
+
+def _detection_from_lines(lines: np.ndarray, stones: np.ndarray | None = None) -> BoardDetectionResult:
+    intersections = np.array([[[x, y] for x in lines] for y in lines], dtype=np.float32)
+    if stones is None:
+        stones = np.zeros((15, 15), dtype=np.uint8)
+    return BoardDetectionResult(
+        found=True,
+        horizontal_lines=[float(value) for value in lines],
+        vertical_lines=[float(value) for value in lines],
+        intersections=intersections,
+        stones=stones.copy(),
+    )
 
 
 def test_grid_rule_sampler_classifies_empty_black_and_white_cells() -> None:
@@ -169,6 +213,76 @@ def test_calibrated_rule_vision_refines_saved_quad_to_visible_grid_lines(tmp_pat
     assert observation.stones[7, 7] == BLACK
 
 
+def test_calibrated_rule_vision_ignores_saved_quad_outside_current_frame(tmp_path) -> None:
+    quad_path = tmp_path / "board_quad.json"
+    save_board_quad(
+        quad_path,
+        np.array([[29, 23], [766, 23], [772, 763], [34, 760]], dtype=np.float32),
+    )
+    frame, lines = _draw_grid_frame(size=420, start=30, end=390)
+    for row, col, color in ((7, 7, BLACK), (7, 8, BLACK), (6, 8, WHITE), (7, 9, WHITE)):
+        center = (int(round(float(lines[col]))), int(round(float(lines[row]))))
+        if color == BLACK:
+            cv2.circle(frame, center, 13, (15, 15, 15), -1, cv2.LINE_AA)
+        else:
+            cv2.circle(frame, center, 15, (80, 80, 80), -1, cv2.LINE_AA)
+            cv2.circle(frame, center, 13, (245, 245, 245), -1, cv2.LINE_AA)
+    vision = CalibratedRuleVision(quad_path=quad_path, output_size=512)
+
+    observation = vision.observe(frame)
+
+    assert observation.method == "calibrated_rule_opencv_grid"
+    assert int(np.count_nonzero(observation.stones == BLACK)) == 2
+    assert int(np.count_nonzero(observation.stones == WHITE)) == 2
+    assert observation.stones[7, 7] == BLACK
+    assert observation.stones[7, 8] == BLACK
+    assert observation.stones[6, 8] == WHITE
+    assert observation.stones[7, 9] == WHITE
+
+
+def test_calibrated_rule_vision_does_not_turn_glare_into_stone_flood(tmp_path) -> None:
+    quad_path = tmp_path / "board_quad.json"
+    frame, lines = _draw_glare_frame()
+    save_board_quad(
+        quad_path,
+        np.array([[lines[0], lines[0]], [lines[-1], lines[0]], [lines[-1], lines[-1]], [lines[0], lines[-1]]]),
+    )
+    vision = CalibratedRuleVision(quad_path=quad_path, output_size=512)
+
+    observation = vision.observe(frame)
+
+    assert observation.method == "calibrated_rule_opencv_grid"
+    assert int(np.count_nonzero(observation.stones == BLACK)) == 2
+    assert int(np.count_nonzero(observation.stones == WHITE)) == 1
+    assert observation.stones[7, 7] == BLACK
+    assert observation.stones[8, 6] == BLACK
+    assert observation.stones[8, 8] == WHITE
+
+
+def test_calibrated_rule_vision_uses_visible_grid_when_saved_quad_read_floods(tmp_path, monkeypatch) -> None:
+    import wuziqi_detector.vision.calibrated_rule as calibrated_rule
+
+    quad_path = tmp_path / "board_quad.json"
+    saved_quad = np.array([[250, 250], [410, 250], [410, 410], [250, 410]], dtype=np.float32)
+    save_board_quad(quad_path, saved_quad)
+    frame, lines = _draw_grid_frame(size=420, start=30, end=390)
+    cv2.rectangle(frame, (250, 250), (410, 410), (0, 0, 0), -1)
+    stones = np.zeros((15, 15), dtype=np.uint8)
+    stones[7, 7] = BLACK
+    stones[7, 8] = WHITE
+    grid_result = _detection_from_lines(lines, stones)
+    monkeypatch.setattr(calibrated_rule, "detect_board", lambda _frame: grid_result)
+    vision = CalibratedRuleVision(quad_path=quad_path, output_size=512)
+
+    observation = vision.observe(frame)
+
+    assert observation.method == "calibrated_rule_opencv_grid"
+    assert int(np.count_nonzero(observation.stones == BLACK)) == 1
+    assert int(np.count_nonzero(observation.stones == WHITE)) == 1
+    assert observation.stones[7, 7] == BLACK
+    assert observation.stones[7, 8] == WHITE
+
+
 def test_calibrated_rule_vision_discards_locked_grid_read_flooded_with_single_color(tmp_path, monkeypatch) -> None:
     import wuziqi_detector.vision.calibrated_rule as calibrated_rule
 
@@ -200,6 +314,42 @@ def test_calibrated_rule_vision_discards_locked_grid_read_flooded_with_single_co
 
     assert not bool(np.all(second.stones == BLACK))
     assert vision._locked_grid_result is None
+
+
+def test_calibrated_rule_vision_keeps_locked_grid_read_with_single_black_stone(tmp_path, monkeypatch) -> None:
+    import wuziqi_detector.vision.calibrated_rule as calibrated_rule
+
+    quad_path = tmp_path / "board_quad.json"
+    save_board_quad(
+        quad_path,
+        np.array([[5, 5], [145, 5], [145, 145], [5, 145]], dtype=np.float32),
+    )
+    frame, _lines = _draw_grid_frame()
+    vision = CalibratedRuleVision(quad_path=quad_path, output_size=512)
+
+    first = vision.observe(frame)
+    assert first.method == "calibrated_rule_opencv_grid"
+    assert vision._locked_grid_result is not None
+
+    first_detection = vision._locked_grid_result
+    one_black = np.zeros((15, 15), dtype=np.uint8)
+    one_black[7, 7] = BLACK
+    one_black_result = type(first_detection)(
+        found=True,
+        horizontal_lines=list(first_detection.horizontal_lines),
+        vertical_lines=list(first_detection.vertical_lines),
+        intersections=first_detection.intersections.copy(),
+        stones=one_black,
+        confidence=np.ones((15, 15), dtype=np.float32),
+    )
+    monkeypatch.setattr(calibrated_rule, "sample_board_state", lambda *_args, **_kwargs: one_black_result)
+
+    blank = np.full_like(frame, (170, 190, 150))
+    second = vision.observe(blank)
+
+    assert second.method == "calibrated_rule_locked_grid"
+    assert second.stones[7, 7] == BLACK
+    assert vision._locked_grid_result is not None
 
 
 def test_calibrated_rule_vision_discards_locked_grid_read_flooded_with_all_white(tmp_path, monkeypatch) -> None:

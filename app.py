@@ -1,5 +1,4 @@
 import tkinter as tk
-import ctypes
 import logging
 import os
 import queue
@@ -14,8 +13,23 @@ import numpy as np
 from PIL import Image, ImageGrab, ImageTk
 
 from wuziqi_detector import BoardDetectionResult, UNKNOWN_STONE, detect_board, draw_detection, sample_board_state
+from wuziqi_detector.application.commands import AcceptRecommendationCommand, ObserveBoardCommand, StartRecommendationCommand
+from wuziqi_detector.application.kernel import ApplicationKernel
+from wuziqi_detector.adapters.win32_input import (
+    INPUT,
+    INPUT_MOUSE,
+    MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP,
+    MOUSEINPUT,
+    POINT,
+    _activate_window_at_point,
+    _send_mouse_button_event,
+    click_screen_point,
+    enable_windows_dpi_awareness,
+)
 from wuziqi_detector.board_render import compose_detection_with_trusted_board
 from wuziqi_detector.board_tracker import BoardTracker
+from wuziqi_detector.domain.model import DetectionSnapshot, RecommendationResult
 from wuziqi_detector.engine import (
     CANDIDATE_RANGES,
     ENGINE_THINK_TIMEOUT_MS,
@@ -47,50 +61,30 @@ from wuziqi_detector.opening_book import (
     load_counter_book_entries,
 )
 from wuziqi_detector.screen_capture import crop_scaled_region, normalize_rect, pil_image_to_bgr, scale_rect
+from wuziqi_detector.services.recommendation.pipeline import (
+    RecommendationContext,
+    compute_recommendation as compute_recommendation_service,
+)
+from wuziqi_detector.services.recommendation.poison_guard import (
+    move_is_poisoned,
+    select_non_poisoned_engine_move,
+    two_ply_candidate_result,
+)
+from wuziqi_detector.services.sync.board_sync import (
+    decide_thinking_board_observation,
+    expected_next_color as sync_expected_next_color,
+    is_missed_own_move_then_opponent_reply as sync_is_missed_own_move_then_opponent_reply,
+    is_opponent_move_during_own_turn as sync_is_opponent_move_during_own_turn,
+    is_stable_eligible_thinking_change as sync_is_stable_eligible_thinking_change,
+    thinking_change_signature as sync_thinking_change_signature,
+)
+from wuziqi_detector.ui.overlays import BoardQuadCalibrationOverlay, ScreenSelectionOverlay
+from wuziqi_detector.ui.settings_dialog import open_settings_dialog
+from wuziqi_detector.ui.view_model import format_analysis_summary, format_move_sequence
 from wuziqi_detector.vision import VisionEngine
 from wuziqi_detector.vision.manual_quad import save_board_quad
 
 logger = logging.getLogger(__name__)
-
-# === 鼠标常量 ===
-INPUT_MOUSE = 0
-MOUSEEVENTF_LEFTDOWN = 0x0002
-MOUSEEVENTF_LEFTUP = 0x0004
-HOVER_THEN_CLICK_DELAY_SECONDS = 0.45
-MOUSE_CLICK_HOLD_SECONDS = 0.06
-# ==================
-
-
-class POINT(ctypes.Structure):
-    _fields_ = [
-        ("x", ctypes.c_long),
-        ("y", ctypes.c_long),
-    ]
-
-
-class MOUSEINPUT(ctypes.Structure):
-    _fields_ = [
-        ("dx", ctypes.c_long),
-        ("dy", ctypes.c_long),
-        ("mouseData", ctypes.c_ulong),
-        ("dwFlags", ctypes.c_ulong),
-        ("time", ctypes.c_ulong),
-        ("dwExtraInfo", ctypes.c_void_p),
-    ]
-
-
-class _INPUT_UNION(ctypes.Union):
-    _fields_ = [
-        ("mi", MOUSEINPUT),
-    ]
-
-
-class INPUT(ctypes.Structure):
-    _anonymous_ = ("value",)
-    _fields_ = [
-        ("type", ctypes.c_ulong),
-        ("value", _INPUT_UNION),
-    ]
 
 CLICK_MODE_OPTIONS = (
     ("single", "单击落子"),
@@ -227,29 +221,6 @@ def _default_opening_book() -> OpeningBook:
             anti_entries=load_anti_book_entries(ANTI_BOOK_PATH),
         )
     return _OPENING_BOOK_CACHE
-
-
-def format_move_sequence(moves, limit=5, separator=" -> "):
-    shown = list(moves[:limit])
-    text = separator.join(format_move(move) for move in shown)
-    if len(moves) > limit:
-        text += " ..."
-    return text or "无"
-
-
-def format_analysis_summary(analysis: EngineAnalysis | None) -> str:
-    if analysis is None:
-        return ""
-
-    parts: list[str] = []
-    if analysis.lines:
-        latest = analysis.lines[0]
-        parts.append(f"评估：{latest.eval_text}（深度 {latest.depth}）")
-        if latest.pv:
-            parts.append(f"主变：{format_move_sequence(latest.pv, limit=6)}")
-    if analysis.candidates:
-        parts.append(f"候选：{format_move_sequence(analysis.candidates, limit=5, separator='  ')}")
-    return "\n".join(parts)
 
 
 def screen_point_for_board_move(result, move, capture_scaled_rect):
@@ -440,208 +411,6 @@ def _anti_book_blocks_move(move_history, move: tuple[int, int] | None) -> bool:
     return _default_opening_book().is_anti_move(move_history, move)
 
 
-def _activate_window_at_point(user32, x, y):
-    if not hasattr(user32, "WindowFromPoint") or not hasattr(user32, "SetForegroundWindow"):
-        return False
-    try:
-        hwnd = user32.WindowFromPoint(POINT(int(x), int(y)))
-        if not hwnd:
-            return False
-        return bool(user32.SetForegroundWindow(hwnd))
-    except Exception as exc:
-        logger.debug("activate target window failed: %s", exc)
-        return False
-
-
-def _send_mouse_button_event(user32, flag):
-    if hasattr(user32, "SendInput"):
-        try:
-            input_event = INPUT()
-            input_event.type = INPUT_MOUSE
-            input_event.mi = MOUSEINPUT(0, 0, 0, flag, 0, None)
-            sent = user32.SendInput(1, ctypes.byref(input_event), ctypes.sizeof(INPUT))
-            if sent == 1:
-                return True
-            logger.debug("SendInput sent unexpected count=%s flag=%s", sent, flag)
-        except Exception as exc:
-            logger.debug("SendInput failed flag=%s error=%s", flag, exc)
-
-    if not hasattr(user32, "mouse_event"):
-        return False
-    user32.mouse_event(flag, 0, 0, 0, 0)
-    return True
-
-
-def click_screen_point(point, double_click=False, hover_then_click=False):
-    if point is None:
-        return False
-    x, y = point
-    if os.name != "nt":
-        return False
-    user32 = ctypes.windll.user32
-    if hover_then_click:
-        activated = _activate_window_at_point(user32, x, y)
-        logger.info("auto click target window activation point=%s activated=%s", point, activated)
-    user32.SetCursorPos(int(x), int(y))
-    if hover_then_click:
-        time.sleep(HOVER_THEN_CLICK_DELAY_SECONDS)
-    if not _send_mouse_button_event(user32, MOUSEEVENTF_LEFTDOWN):
-        return False
-    time.sleep(MOUSE_CLICK_HOLD_SECONDS)
-    if not _send_mouse_button_event(user32, MOUSEEVENTF_LEFTUP):
-        return False
-    if double_click:
-        if not _send_mouse_button_event(user32, MOUSEEVENTF_LEFTDOWN):
-            return False
-        time.sleep(MOUSE_CLICK_HOLD_SECONDS)
-        if not _send_mouse_button_event(user32, MOUSEEVENTF_LEFTUP):
-            return False
-    return True
-
-
-def enable_windows_dpi_awareness():
-    try:
-        ctypes.windll.shcore.SetProcessDpiAwareness(2)
-    except Exception:
-        try:
-            ctypes.windll.user32.SetProcessDPIAware()
-        except Exception:
-            pass
-
-
-class ScreenSelectionOverlay(tk.Toplevel):
-    def __init__(self, parent, on_selected):
-        super().__init__(parent)
-        self.parent = parent
-        self.on_selected = on_selected
-        self.start = None
-        self.rect_id = None
-
-        self.attributes("-fullscreen", True)
-        self.attributes("-topmost", True)
-        self.attributes("-alpha", 0.28)
-        self.configure(cursor="crosshair", bg="black")
-
-        self.canvas = tk.Canvas(self, bg="black", highlightthickness=0)
-        self.canvas.pack(fill="both", expand=True)
-        self.canvas.create_text(
-            self.winfo_screenwidth() // 2,
-            40,
-            text="拖拽框选五子棋棋盘区域，按 Esc 取消",
-            fill="white",
-            font=("Microsoft YaHei UI", 18, "bold"),
-        )
-
-        self.bind("<Escape>", lambda _event: self.destroy())
-        self.canvas.bind("<ButtonPress-1>", self._on_press)
-        self.canvas.bind("<B1-Motion>", self._on_drag)
-        self.canvas.bind("<ButtonRelease-1>", self._on_release)
-        self.focus_force()
-
-    def _on_press(self, event):
-        self.start = (event.x_root, event.y_root)
-        self.rect_id = self.canvas.create_rectangle(
-            event.x,
-            event.y,
-            event.x,
-            event.y,
-            outline="#32d583",
-            width=3,
-        )
-
-    def _on_drag(self, event):
-        if self.rect_id is None:
-            return
-        start_x = self.start[0] - self.winfo_rootx()
-        start_y = self.start[1] - self.winfo_rooty()
-        self.canvas.coords(self.rect_id, start_x, start_y, event.x, event.y)
-
-    def _on_release(self, event):
-        if self.start is None:
-            self.destroy()
-            return
-
-        rect = normalize_rect(self.start, (event.x_root, event.y_root), min_size=30)
-        self.destroy()
-        if rect is not None:
-            self.parent.after(120, lambda: self.on_selected(rect))
-
-
-class BoardQuadCalibrationOverlay(tk.Toplevel):
-    def __init__(self, parent, on_selected):
-        super().__init__(parent)
-        self.parent = parent
-        self.on_selected = on_selected
-        self.points: list[tuple[int, int]] = []
-        self.marker_ids: list[int] = []
-        self.line_ids: list[int] = []
-
-        self.attributes("-fullscreen", True)
-        self.attributes("-topmost", True)
-        self.attributes("-alpha", 0.32)
-        self.configure(cursor="crosshair", bg="black")
-
-        self.canvas = tk.Canvas(self, bg="black", highlightthickness=0)
-        self.canvas.pack(fill="both", expand=True)
-        self.prompt_id = self.canvas.create_text(
-            self.winfo_screenwidth() // 2,
-            40,
-            text="依次点击棋盘四角，按 Esc 取消",
-            fill="white",
-            font=("Microsoft YaHei UI", 18, "bold"),
-        )
-
-        self.bind("<Escape>", lambda _event: self.destroy())
-        self.canvas.bind("<Button-1>", self._on_click)
-        self.focus_force()
-
-    def _on_click(self, event):
-        if len(self.points) >= 4:
-            return
-        screen_point = (int(event.x_root), int(event.y_root))
-        self.points.append(screen_point)
-
-        radius = 6
-        marker_id = self.canvas.create_oval(
-            event.x - radius,
-            event.y - radius,
-            event.x + radius,
-            event.y + radius,
-            outline="#32d583",
-            fill="#32d583",
-            width=2,
-        )
-        self.marker_ids.append(marker_id)
-        self.canvas.create_text(
-            event.x + 14,
-            event.y - 14,
-            text=str(len(self.points)),
-            fill="white",
-            font=("Microsoft YaHei UI", 12, "bold"),
-        )
-
-        if len(self.points) > 1:
-            previous_x = self.points[-2][0] - self.winfo_rootx()
-            previous_y = self.points[-2][1] - self.winfo_rooty()
-            line_id = self.canvas.create_line(
-                previous_x,
-                previous_y,
-                event.x,
-                event.y,
-                fill="#32d583",
-                width=3,
-            )
-            self.line_ids.append(line_id)
-
-        remaining = 4 - len(self.points)
-        if remaining:
-            self.canvas.itemconfigure(self.prompt_id, text=f"继续点击剩余 {remaining} 个角，按 Esc 取消")
-            return
-
-        self.destroy()
-        self.parent.after(120, lambda: self.on_selected(list(self.points)))
-
-
 class WuziqiDetectorApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -700,10 +469,37 @@ class WuziqiDetectorApp(tk.Tk):
         self.think_mode_display_var = tk.StringVar(value=THINK_MODE_CONFIGS[DEFAULT_THINK_MODE].label)
         self.status_var = tk.StringVar(value="请选择一张五子棋棋盘图片。")
 
+        self._init_application_kernel()
         self._build_ui()
         self.auto_load_engine()
         self.after(100, self._poll_recommendation_results)
         self.protocol("WM_DELETE_WINDOW", self.on_close)
+
+    def _init_application_kernel(self):
+        self.application_kernel = ApplicationKernel.initial()
+
+    def _ensure_application_kernel(self):
+        kernel = self.__dict__.get("application_kernel")
+        if kernel is None:
+            kernel = ApplicationKernel.initial()
+            self.application_kernel = kernel
+        return kernel
+
+    def _mirror_board_to_application_kernel(self, board, own_color):
+        snapshot = DetectionSnapshot.from_observation(
+            found=True,
+            stones=board,
+            confidence=None,
+            unknown_mask=None,
+            method="app_state",
+        )
+        self._ensure_application_kernel().handle(
+            ObserveBoardCommand(
+                snapshot=snapshot,
+                own_color=own_color,
+                move_history=tuple(self.move_history),
+            )
+        )
 
     def _init_thinking_visual_trust_state(self):
         self.thinking_visual_untrusted = False
@@ -1443,6 +1239,7 @@ class WuziqiDetectorApp(tk.Tk):
         if sync_state:
             self.previous_board = board
             self._sync_board_tracker_from_app()
+            self._mirror_board_to_application_kernel(board, own_color)
 
     def _handle_detection_while_thinking(self, result):
         self.last_detection_result = result
@@ -1463,36 +1260,50 @@ class WuziqiDetectorApp(tk.Tk):
         self._log_auto_play_sync_tracker("thinking", result, tracker_update)
         board = tracker_update.board
         change = tracker_update.change
-        if thinking_snapshot is not None and np.array_equal(board, thinking_snapshot):
+        decision, stable_candidate = decide_thinking_board_observation(
+            stones=result.stones,
+            thinking_snapshot=thinking_snapshot,
+            tracker_update=tracker_update,
+            stable_candidate=self.__dict__.get("thinking_board_change_candidate"),
+            own_color=own_color,
+            previous_board=self.previous_board,
+            required_stable_frames=STABLE_THINKING_CHANGE_FRAMES,
+            is_legal_catchup_change=self._current_board_tracker().is_legal_catchup_change,
+        )
+        if decision.reason == "matches_thinking_snapshot":
             self.thinking_board_change_candidate = None
             self.thinking_visual_untrusted = False
             self.thinking_untrusted_reason = None
             self.last_state_detection_result = self._state_detection_result(result, board)
             logger.info("ignored board observation matching current thinking snapshot")
             return
-        if not tracker_update.accepted:
+        if decision.reason not in {
+            "unstable_thinking_change",
+            "waiting_stable_thinking_change",
+            "stable_thinking_change",
+        }:
             self.thinking_board_change_candidate = None
-            self._mark_thinking_visual_untrusted(tracker_update.reason)
+            self._mark_thinking_visual_untrusted(decision.reason)
             self.last_state_detection_result = self._state_detection_result(result, board)
             self.recommendation_source = "等待画面恢复"
             self.recommendation_note = "检测到低置信或遮挡，等待棋盘同步"
-            if tracker_update.relock_requested:
+            if decision.should_reset_vision_lock:
                 self.locked_board_detection = None
                 self._reset_vision_lock()
                 self.recommendation_note = "连续检测到低置信或遮挡，正在重新锁定棋盘"
             logger.info(
                 "ignored untrusted board observation while thinking kind=%s reason=%s relock=%s added=%s removed=%s",
                 change.kind,
-                tracker_update.reason,
-                tracker_update.relock_requested,
+                decision.reason,
+                decision.should_reset_vision_lock,
                 change.diff.added,
                 change.diff.removed,
             )
-            if tracker_update.reason == "waiting_pending_move":
+            if decision.should_retry_pending_auto_play:
                 self._retry_pending_auto_play(result)
             return
 
-        if not self._is_stable_eligible_thinking_change(change, board, own_color):
+        if decision.reason == "unstable_thinking_change":
             self.thinking_board_change_candidate = None
             logger.info(
                 "ignored unstable board observation while thinking kind=%s added=%s removed=%s",
@@ -1502,17 +1313,15 @@ class WuziqiDetectorApp(tk.Tk):
             )
             return
 
-        signature = self._thinking_change_signature(board, change)
-        candidate_signature, count = self.__dict__.get("thinking_board_change_candidate") or (None, 0)
-        count = count + 1 if candidate_signature == signature else 1
-        self.thinking_board_change_candidate = (signature, count)
-        logger.info(
-            "held board change while thinking signature=%s stable_count=%s required=%s",
-            signature,
-            count,
-            STABLE_THINKING_CHANGE_FRAMES,
-        )
-        if count < STABLE_THINKING_CHANGE_FRAMES:
+        if decision.reason == "waiting_stable_thinking_change":
+            self.thinking_board_change_candidate = stable_candidate
+            _signature, count = stable_candidate
+            logger.info(
+                "held board change while thinking signature=%s stable_count=%s required=%s",
+                _signature,
+                count,
+                STABLE_THINKING_CHANGE_FRAMES,
+            )
             return
 
         tracker_update = self._current_board_tracker().observe(
@@ -1567,66 +1376,25 @@ class WuziqiDetectorApp(tk.Tk):
         )
 
     def _thinking_change_signature(self, board, change):
-        occupied = tuple(
-            (int(row), int(col), int(board[row, col]))
-            for row, col in np.argwhere(board != 0)
-        )
-        return (
-            change.kind,
-            tuple(change.diff.added),
-            tuple(change.diff.removed),
-            occupied,
-        )
+        return sync_thinking_change_signature(board, change)
 
     def _is_stable_eligible_thinking_change(self, change, board, own_color) -> bool:
-        if change.diff.removed:
-            return False
-        if not change.diff.added:
-            return False
-        for row, col, stone in change.diff.added:
-            if board[row, col] != stone:
-                return False
-        if self._current_board_tracker().is_legal_catchup_change(change):
-            return True
-        if change.kind not in {"normal_opponent_move", "own_move_confirmed"}:
-            return False
-        expected = self._expected_next_color(self.previous_board)
-        if len(change.diff.added) == 1:
-            row, col, stone = change.diff.added[0]
-            if expected is not None and stone != expected:
-                return False
-            if change.kind == "normal_opponent_move":
-                return stone == opponent_color(own_color)
-            return stone == own_color
-        if change.kind == "normal_opponent_move" and self._is_missed_own_move_then_opponent_reply(change, own_color):
-            if expected is not None and expected != own_color:
-                return False
-            own_move_count = sum(1 for _row, _col, stone in change.diff.added if stone == own_color)
-            opponent_move_count = sum(
-                1 for _row, _col, stone in change.diff.added if stone == opponent_color(own_color)
-            )
-            return own_move_count == 1 and opponent_move_count == 1
-        return False
+        return sync_is_stable_eligible_thinking_change(
+            change,
+            board,
+            own_color,
+            previous_board=self.previous_board,
+            is_legal_catchup_change=self._current_board_tracker().is_legal_catchup_change,
+        )
 
     def _expected_next_color(self, board):
-        if board is None:
-            return BLACK
-        black_count = int(np.count_nonzero(board == BLACK))
-        white_count = int(np.count_nonzero(board == WHITE))
-        return BLACK if black_count == white_count else WHITE
+        return sync_expected_next_color(board)
 
     def _is_opponent_move_during_own_turn(self, change, own_color) -> bool:
-        if change.kind != "normal_opponent_move" or self.previous_board is None:
-            return False
-        if self._is_missed_own_move_then_opponent_reply(change, own_color):
-            return False
-        return self._is_own_turn(self.previous_board, own_color)
+        return sync_is_opponent_move_during_own_turn(change, own_color, self.previous_board)
 
     def _is_missed_own_move_then_opponent_reply(self, change, own_color) -> bool:
-        if len(change.diff.added) != 2 or change.diff.removed:
-            return False
-        added_colors = [stone for _row, _col, stone in change.diff.added]
-        return added_colors.count(own_color) == 1 and added_colors.count(opponent_color(own_color)) == 1
+        return sync_is_missed_own_move_then_opponent_reply(change, own_color)
 
     def _start_recommendation(self, board, own_color, note, move_history=None):
         if self.recommendation_in_progress:
@@ -1640,6 +1408,9 @@ class WuziqiDetectorApp(tk.Tk):
         self.thinking_board_snapshot = board.copy()
         self.recommendation_request_id += 1
         request_id = self.recommendation_request_id
+        kernel = self._ensure_application_kernel()
+        while kernel.state.recommendation.request_id < request_id:
+            kernel.handle(StartRecommendationCommand(reason=note))
         settings = self._engine_settings()
         engine_path = self.engine_path
         history_snapshot = list(move_history or [])
@@ -1734,46 +1505,20 @@ class WuziqiDetectorApp(tk.Tk):
         log_prefix,
         self_check_timeout_ms,
     ) -> tuple[int | None, int | None]:
-        opponent_reply = _analysis_best_move(opponent_analysis)
-        if not _is_empty_board_point(simulated, opponent_reply):
-            return None, None
-
-        remaining_ms = int((deadline - time.perf_counter()) * 1000)
-        if remaining_ms < MIN_POISON_CHECK_TIMEOUT_MS:
-            logger.info(
-                "%s two_ply skipped candidate=%s opponent_reply=%s remaining_ms=%s",
-                log_prefix,
-                candidate,
-                opponent_reply,
-                remaining_ms,
-            )
-            return None, None
-
-        check_timeout_ms = min(self_check_timeout_ms, remaining_ms)
-        reply_board = simulated.copy()
-        reply_board[opponent_reply] = opponent
-        reply_history = _append_move_history(simulated_history, opponent_reply, opponent)
-        own_analysis = engine.analyze(
-            reply_board,
-            own_color=own_color,
-            settings=settings,
-            timeout_ms=check_timeout_ms,
-            move_history=reply_history,
-            time_left_ms=max(check_timeout_ms + 1000, MATCH_BUDGET_MS - self.match_time_used_ms),
-        )
-        score = _analysis_eval_score(own_analysis)
-        if not _analysis_shows_forced_loss(own_analysis):
-            return None, score
-
-        distance = _forced_loss_distance(own_analysis)
-        logger.info(
-            "%s rejected two_ply candidate=%s opponent_reply=%s own_eval=%s",
-            log_prefix,
+        return two_ply_candidate_result(
+            simulated,
+            own_color,
+            opponent,
+            engine,
+            settings,
             candidate,
-            opponent_reply,
-            _latest_eval_text(own_analysis),
+            simulated_history,
+            opponent_analysis,
+            deadline,
+            log_prefix,
+            self_check_timeout_ms,
+            match_time_used_ms=self.match_time_used_ms,
         )
-        return distance if distance is not None else 0, score
 
     def _select_non_poisoned_engine_move(
         self,
@@ -1788,191 +1533,23 @@ class WuziqiDetectorApp(tk.Tk):
         max_poison_candidates=MAX_POISON_CHECK_CANDIDATES,
         allow_expanded_poison_check=True,
     ):
-        ordered_candidates = _limit_moves(
-            _ordered_poison_check_candidates(board, engine_move, candidates),
-            max_poison_candidates,
+        def app_two_ply_candidate_result(*args, match_time_used_ms=None, **kwargs):
+            return self._two_ply_candidate_result(*args, **kwargs)
+
+        return select_non_poisoned_engine_move(
+            board,
+            own_color,
+            engine,
+            settings,
+            engine_move,
+            candidates,
+            move_history,
+            deadline,
+            max_poison_candidates=max_poison_candidates,
+            allow_expanded_poison_check=allow_expanded_poison_check,
+            match_time_used_ms=self.match_time_used_ms,
+            two_ply_candidate_result=app_two_ply_candidate_result,
         )
-        if not ordered_candidates:
-            return engine_move
-        anti_blocked_candidates = [
-            candidate for candidate in ordered_candidates if _anti_book_blocks_move(move_history, candidate)
-        ]
-        if anti_blocked_candidates:
-            logger.info(
-                "anti_book rejected engine candidates=%s",
-                sorted(anti_blocked_candidates),
-            )
-            ordered_candidates = [
-                candidate for candidate in ordered_candidates if candidate not in anti_blocked_candidates
-            ]
-            if not ordered_candidates:
-                return None if engine_move in anti_blocked_candidates else engine_move
-
-        opponent = opponent_color(own_color)
-        rejected_candidates: set[tuple[int, int]] = set()
-        survival_candidates: list[tuple[tuple[int, int], int]] = []
-        safe_candidates: list[tuple[tuple[int, int], int | None, int]] = []
-        checked_candidates: set[tuple[int, int]] = set()
-
-        for candidate_index, candidate in enumerate(ordered_candidates):
-            checked_candidates.add(candidate)
-            remaining_ms = int((deadline - time.perf_counter()) * 1000)
-            if remaining_ms < MIN_POISON_CHECK_TIMEOUT_MS:
-                logger.info("poison_check skipped candidate=%s remaining_ms=%s", candidate, remaining_ms)
-                safe_choice = _best_safe_candidate(safe_candidates)
-                if safe_choice is not None:
-                    return safe_choice[0]
-                survival_move = _longest_survival_move(survival_candidates)
-                if survival_move is not None:
-                    return survival_move
-                return None if engine_move in rejected_candidates else engine_move
-
-            check_timeout_ms = min(POISON_CHECK_TIMEOUT_MS, remaining_ms)
-            simulated = board.copy()
-            simulated[candidate] = own_color
-            simulated_history = _append_move_history(move_history, candidate, own_color)
-            opponent_analysis = engine.analyze(
-                simulated,
-                own_color=opponent,
-                settings=settings,
-                timeout_ms=check_timeout_ms,
-                move_history=simulated_history,
-                time_left_ms=max(check_timeout_ms + 1000, MATCH_BUDGET_MS - self.match_time_used_ms),
-            )
-            if _analysis_shows_forced_mate(opponent_analysis):
-                logger.info(
-                    "poison_check rejected candidate=%s opponent_move=%s opponent_eval=%s",
-                    candidate,
-                    opponent_analysis.move,
-                    _latest_eval_text(opponent_analysis),
-                )
-                rejected_candidates.add(candidate)
-                distance = _forced_mate_distance(opponent_analysis)
-                if distance is not None:
-                    survival_candidates.append((candidate, distance))
-                continue
-
-            distance, score = self._two_ply_candidate_result(
-                simulated,
-                own_color,
-                opponent,
-                engine,
-                settings,
-                candidate,
-                simulated_history,
-                opponent_analysis,
-                deadline,
-                "poison_check",
-                SELF_CHECK_TIMEOUT_MS,
-            )
-            if distance is not None:
-                rejected_candidates.add(candidate)
-                survival_candidates.append((candidate, distance))
-                continue
-
-            safe_candidates.append((candidate, score, candidate_index))
-            if (
-                candidate_index + 1 >= FAST_POISON_CHECK_CANDIDATES
-                and (score is None or score >= FAST_POISON_CHECK_MIN_SCORE)
-            ):
-                safe_choice = _best_safe_candidate(safe_candidates)
-                if safe_choice is not None:
-                    return safe_choice[0]
-
-        safe_choice = _best_safe_candidate(safe_candidates)
-        if safe_choice is not None:
-            safe_move, safe_score, _safe_index = safe_choice
-            if safe_move != engine_move:
-                logger.info(
-                    "poison_check replaced engine_move=%s safe_candidate=%s two_ply_score=%s",
-                    engine_move,
-                    safe_move,
-                    safe_score,
-                )
-            return safe_move
-
-        expanded_candidates = []
-        if allow_expanded_poison_check:
-            expanded_candidates = [
-                candidate
-                for candidate in _expanded_poison_check_candidates(board, checked_candidates)
-                if not _anti_book_blocks_move(move_history, candidate)
-            ]
-        if expanded_candidates:
-            logger.info(
-                "poison_check expanding candidates count=%s rejected=%s",
-                len(expanded_candidates),
-                sorted(rejected_candidates),
-            )
-
-        for candidate in expanded_candidates:
-            checked_candidates.add(candidate)
-            remaining_ms = int((deadline - time.perf_counter()) * 1000)
-            if remaining_ms < MIN_POISON_CHECK_TIMEOUT_MS:
-                logger.info("poison_check expansion stopped candidate=%s remaining_ms=%s", candidate, remaining_ms)
-                break
-
-            check_timeout_ms = min(POISON_CHECK_TIMEOUT_MS, remaining_ms)
-            simulated = board.copy()
-            simulated[candidate] = own_color
-            simulated_history = _append_move_history(move_history, candidate, own_color)
-            opponent_analysis = engine.analyze(
-                simulated,
-                own_color=opponent,
-                settings=settings,
-                timeout_ms=check_timeout_ms,
-                move_history=simulated_history,
-                time_left_ms=max(check_timeout_ms + 1000, MATCH_BUDGET_MS - self.match_time_used_ms),
-            )
-            if _analysis_shows_forced_mate(opponent_analysis):
-                logger.info(
-                    "poison_check rejected expanded candidate=%s opponent_move=%s opponent_eval=%s",
-                    candidate,
-                    opponent_analysis.move,
-                    _latest_eval_text(opponent_analysis),
-                )
-                rejected_candidates.add(candidate)
-                distance = _forced_mate_distance(opponent_analysis)
-                if distance is not None:
-                    survival_candidates.append((candidate, distance))
-                continue
-
-            distance, _score = self._two_ply_candidate_result(
-                simulated,
-                own_color,
-                opponent,
-                engine,
-                settings,
-                candidate,
-                simulated_history,
-                opponent_analysis,
-                deadline,
-                "poison_check",
-                POISON_CHECK_TIMEOUT_MS,
-            )
-            if distance is not None:
-                rejected_candidates.add(candidate)
-                survival_candidates.append((candidate, distance))
-                continue
-
-            logger.info("poison_check rescued engine_move=%s expanded_candidate=%s", engine_move, candidate)
-            return candidate
-
-        survival_choice = _longest_survival_candidate(survival_candidates)
-        if survival_choice is not None:
-            survival_move, survival_distance = survival_choice
-            logger.info(
-                "poison_check found no safe candidates; using longest_survival move=%s distance=%s",
-                survival_move,
-                survival_distance,
-            )
-            return survival_move
-
-        if engine_move in rejected_candidates:
-            logger.info("poison_check found no safe candidates; dropping poisoned engine_move=%s", engine_move)
-            return None
-        logger.info("poison_check found no safe candidates; keeping unproven engine_move=%s", engine_move)
-        return engine_move
 
     def _move_is_poisoned(
         self,
@@ -1985,145 +1562,49 @@ class WuziqiDetectorApp(tk.Tk):
         deadline,
         log_prefix,
     ):
-        remaining_ms = int((deadline - time.perf_counter()) * 1000)
-        if remaining_ms < MIN_POISON_CHECK_TIMEOUT_MS:
-            logger.info("%s skipped move=%s remaining_ms=%s", log_prefix, move, remaining_ms)
-            return False
-
-        check_timeout_ms = min(POISON_CHECK_TIMEOUT_MS, remaining_ms)
-        simulated = board.copy()
-        simulated[move] = own_color
-        opponent_analysis = engine.analyze(
-            simulated,
-            own_color=opponent_color(own_color),
-            settings=settings,
-            timeout_ms=check_timeout_ms,
-            move_history=_append_move_history(move_history, move, own_color),
-            time_left_ms=max(check_timeout_ms + 1000, MATCH_BUDGET_MS - self.match_time_used_ms),
-        )
-        if not _analysis_shows_forced_mate(opponent_analysis):
-            return False
-
-        logger.info(
-            "%s rejected move=%s opponent_move=%s opponent_eval=%s",
-            log_prefix,
+        return move_is_poisoned(
+            board,
+            own_color,
+            engine,
+            settings,
             move,
-            opponent_analysis.move,
-            _latest_eval_text(opponent_analysis),
+            move_history,
+            deadline,
+            log_prefix,
+            match_time_used_ms=self.match_time_used_ms,
         )
-        return True
 
     def _compute_recommendation(self, board, own_color, engine_path, settings, move_history=None):
-        think_mode = self._think_mode_config()
-        deadline = time.perf_counter() + think_mode.total_budget_ms / 1000
-        if own_color == BLACK and not np.any(board):
-            center = (board.shape[0] // 2, board.shape[1] // 2)
-            return center, "opening_center", "opening_center", [], center, [], None
-
-        if think_mode.poison_style != "none":
-            pre_guard = tactical_recommendation(board, engine_move=None, own_color=own_color, deadline=deadline)
-            if pre_guard.status != "fallback":
-                source = self._recommendation_source_text(pre_guard.status, None)
-                return pre_guard.move, source, pre_guard.status, pre_guard.urgent_moves, pre_guard.engine_move, [], None
-
-        if think_mode.poison_style != "none":
-            opening_move = _opening_book_move(board, own_color, move_history)
-            if opening_move is not None:
-                source = self._recommendation_source_text("opening_book", None)
-                return opening_move, source, "opening_book", [], opening_move, [], None
-
-        engine_move = None
-        engine_source = None
-        candidates: list[tuple[int, int]] = []
-        analysis = None
-        engine = self._get_persistent_engine(engine_path)
-        if engine is not None:
-            try:
-                config_path = apply_engine_settings_to_config_file(engine_path, settings)
-                if config_path is not None:
-                    logger.info("engine config updated path=%s settings=%s", config_path, settings)
-                poison_reserve_ms = max(0, think_mode.total_budget_ms - think_mode.engine_timeout_ms)
-                remaining_ms = int((deadline - time.perf_counter()) * 1000) - poison_reserve_ms
-                engine_timeout_ms = max(1000, min(think_mode.engine_timeout_ms, remaining_ms))
-                time_left_ms = max(engine_timeout_ms + 5000, MATCH_BUDGET_MS - self.match_time_used_ms)
-                analysis = engine.analyze(
-                    board,
-                    own_color=own_color,
-                    settings=settings,
-                    timeout_ms=engine_timeout_ms,
-                    move_history=move_history,
-                    time_left_ms=time_left_ms,
-                )
-                engine_move = analysis.move
-                candidates = analysis.candidates
-                if think_mode.poison_style not in {"light", "none"}:
-                    engine_move = self._select_non_poisoned_engine_move(
-                        board,
-                        own_color,
-                        engine,
-                        settings,
-                        engine_move,
-                        candidates,
-                        move_history,
-                        deadline,
-                        max_poison_candidates=think_mode.max_poison_candidates,
-                        allow_expanded_poison_check=think_mode.allow_expanded_poison_check,
-                    )
-                if engine_move is not None:
-                    engine_source = f"引擎：{Path(engine_path).name}"
-            except RuntimeError as exc:
-                logger.exception("engine recommendation failed: %s", exc)
-
-        if think_mode.poison_style in {"light", "none"} and _is_empty_board_point(board, engine_move):
-            recommendation = TacticalRecommendation(
-                move=engine_move,
-                status="engine",
-                urgent_moves=[],
-                engine_move=engine_move,
-            )
-        else:
-            recommendation = tactical_recommendation(board, engine_move=engine_move, own_color=own_color, deadline=deadline)
-        final_move = recommendation.move
-        if _anti_book_blocks_move(move_history, final_move):
-            logger.info("anti_book rejected final_move=%s", final_move)
-            if (
-                engine_move is not None
-                and engine_move != final_move
-                and _is_empty_board_point(board, engine_move)
-                and not _anti_book_blocks_move(move_history, engine_move)
-            ):
-                final_move = engine_move
-            else:
-                final_move = None
-        if (
-            think_mode.poison_style not in {"light", "none"}
-            and
-            engine is not None
-            and engine_move is not None
-            and final_move is not None
-            and final_move != engine_move
-            and self._move_is_poisoned(
+        context = RecommendationContext(
+            board=board,
+            own_color=own_color,
+            engine_path=engine_path,
+            settings=settings,
+            move_history=move_history,
+            engine_factory=self._get_persistent_engine,
+            match_time_used_ms=self.match_time_used_ms,
+            think_mode=self._think_mode_config(),
+            recommendation_source_text=self._recommendation_source_text,
+            tactical_recommendation=lambda board, engine_move, own_color, deadline: tactical_recommendation(
                 board,
-                own_color,
-                engine,
-                settings,
-                final_move,
-                move_history,
-                deadline,
-                "final_poison_check",
-            )
-        ):
-            logger.info("final_poison_check reverted final_move=%s to engine_move=%s", final_move, engine_move)
-            final_move = engine_move
-        source = self._recommendation_source_text(recommendation.status, engine_source)
+                engine_move=engine_move,
+                own_color=own_color,
+                deadline=deadline,
+            ),
+            opening_book_move=_opening_book_move,
+            is_empty_board_point=_is_empty_board_point,
+            anti_book_blocks_move=_anti_book_blocks_move,
+            apply_engine_settings=apply_engine_settings_to_config_file,
+        )
+        result = compute_recommendation_service(context)
         return (
-            final_move,
-            source,
-            recommendation.status,
-            recommendation.urgent_moves,
-            recommendation.engine_move,
-            candidates,
-            analysis,
+            result.move,
+            result.source,
+            result.status,
+            list(result.urgent_moves),
+            result.engine_move,
+            list(result.candidates),
+            result.analysis,
         )
 
     def _poll_recommendation_results(self):
@@ -2136,6 +1617,18 @@ class WuziqiDetectorApp(tk.Tk):
         self.after(100, self._poll_recommendation_results)
 
     def _accept_finished_recommendation(self, result):
+        domain_result = RecommendationResult(
+            move=result["move"],
+            source=result["source"],
+            status=result["status"],
+            urgent_moves=result["urgent_moves"],
+            engine_move=result["engine_move"],
+            candidates=result.get("candidates", []),
+            analysis=result.get("analysis"),
+        )
+        self._ensure_application_kernel().handle(
+            AcceptRecommendationCommand(request_id=result["request_id"], result=domain_result)
+        )
         self.recommended_move = result["move"]
         self.recommendation_source = result["source"]
         self.candidate_moves = result.get("candidates", [])
@@ -2489,112 +1982,7 @@ class WuziqiDetectorApp(tk.Tk):
         return "黑棋（先手）" if self._own_color() == BLACK else "白棋（后手）"
 
     def _open_settings_dialog(self):
-        dlg = tk.Toplevel(self)
-        dlg.title("设置")
-        dlg.transient(self)
-        dlg.grab_set()
-        dlg.resizable(False, False)
-
-        frame = ttk.Frame(dlg, padding=16)
-        frame.grid(row=0, column=0, sticky="nsew")
-        frame.columnconfigure(1, weight=1)
-
-        ttk.Label(frame, text="我方颜色").grid(row=0, column=0, sticky="w", pady=4)
-        ttk.Combobox(
-            frame,
-            textvariable=self.own_color_var,
-            values=("white", "black"),
-            state="readonly",
-            width=14,
-        ).grid(row=0, column=1, sticky="ew", pady=4, padx=(8, 0))
-
-        ttk.Label(frame, text="线程数").grid(row=1, column=0, sticky="w", pady=4)
-        thread_spin = ttk.Spinbox(
-            frame,
-            from_=1,
-            to=max(1, (os.cpu_count() or 1) * 2),
-            textvariable=self.thread_count_var,
-            width=14,
-            command=self.on_engine_settings_changed,
-        )
-        thread_spin.grid(row=1, column=1, sticky="ew", pady=4, padx=(8, 0))
-        thread_spin.bind("<FocusOut>", lambda _event: self.on_engine_settings_changed())
-
-        ttk.Label(frame, text="置换表 (MB)").grid(row=2, column=0, sticky="w", pady=4)
-        hash_box = ttk.Combobox(
-            frame,
-            textvariable=self.hash_mb_var,
-            values=("32", "64", "128", "256", "512"),
-            state="readonly",
-            width=14,
-        )
-        hash_box.grid(row=2, column=1, sticky="ew", pady=4, padx=(8, 0))
-        hash_box.bind("<<ComboboxSelected>>", lambda _event: self.on_engine_settings_changed())
-
-        ttk.Label(frame, text="选点范围").grid(row=3, column=0, sticky="w", pady=4)
-        range_box = ttk.Combobox(
-            frame,
-            textvariable=self.candidate_range_var,
-            values=tuple(CANDIDATE_RANGES.keys()),
-            state="readonly",
-            width=14,
-        )
-        range_box.grid(row=3, column=1, sticky="ew", pady=4, padx=(8, 0))
-        range_box.bind("<<ComboboxSelected>>", lambda _event: self.on_engine_settings_changed())
-
-        ttk.Label(frame, text="落子方式").grid(row=4, column=0, sticky="w", pady=4)
-        click_mode_box = ttk.Combobox(
-            frame,
-            textvariable=self.click_mode_display_var,
-            values=CLICK_MODE_DISPLAY_VALUES,
-            state="readonly",
-            width=24,
-        )
-        click_mode_box.grid(row=4, column=1, sticky="ew", pady=4, padx=(8, 0))
-        click_mode_box.bind(
-            "<<ComboboxSelected>>",
-            lambda _event: self.click_mode_var.set(_click_mode_key(self.click_mode_display_var.get())),
-        )
-
-        ttk.Label(frame, text="思考模式").grid(row=5, column=0, sticky="w", pady=4)
-        think_mode_box = ttk.Combobox(
-            frame,
-            textvariable=self.think_mode_display_var,
-            values=THINK_MODE_DISPLAY_VALUES,
-            state="readonly",
-            width=24,
-        )
-        think_mode_box.grid(row=5, column=1, sticky="ew", pady=4, padx=(8, 0))
-        think_mode_box.bind(
-            "<<ComboboxSelected>>",
-            lambda _event: self.think_mode_var.set(
-                THINK_MODE_KEYS_BY_LABEL.get(self.think_mode_display_var.get(), DEFAULT_THINK_MODE)
-            ),
-        )
-
-        ttk.Checkbutton(
-            frame,
-            text="显示检测叠加结果",
-            variable=self.show_result,
-            command=self.refresh_preview,
-        ).grid(row=6, column=0, columnspan=2, sticky="w", pady=(8, 4))
-
-        ttk.Checkbutton(
-            frame,
-            text="自动落子（需先框选）",
-            variable=self.auto_play_enabled_var,
-            command=self.on_auto_play_changed,
-        ).grid(row=7, column=0, columnspan=2, sticky="w", pady=4)
-
-        ttk.Button(frame, text="关闭", command=dlg.destroy).grid(
-            row=8, column=0, columnspan=2, pady=(12, 0)
-        )
-
-        # Center the dialog over the main window
-        self.update_idletasks()
-        x = self.winfo_x() + (self.winfo_width() // 2) - (dlg.winfo_reqwidth() // 2)
-        y = self.winfo_y() + (self.winfo_height() // 2) - (dlg.winfo_reqheight() // 2)
-        dlg.geometry(f"+{x}+{y}")
+        return open_settings_dialog(self)
 
     def _set_busy(self, busy):
         state = "disabled" if busy else "normal"

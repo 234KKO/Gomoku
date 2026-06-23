@@ -1,9 +1,12 @@
 from unittest.mock import patch
+import time
 
 import app as app_module
 import numpy as np
 
 from app import WuziqiDetectorApp, format_analysis_summary, format_move_sequence, screen_point_for_board_move
+from wuziqi_detector.application.commands import StartRecommendationCommand
+from wuziqi_detector.adapters import win32_input
 from wuziqi_detector.board_tracker import BoardTracker
 from wuziqi_detector.detector import BoardDetectionResult
 from wuziqi_detector.engine import EngineAnalysis, EngineLine, EngineSettings
@@ -36,6 +39,26 @@ def test_format_analysis_summary_shows_eval_pv_and_candidates():
     assert "评估：-380（深度 21-30）" in summary
     assert "主变：第9行 第7列 -> 第10行 第9列" in summary
     assert "候选：第9行 第7列  第7行 第8列" in summary
+
+
+def test_ui_view_model_exports_format_helpers():
+    from wuziqi_detector.ui.view_model import format_analysis_summary, format_move_sequence
+
+    assert format_move_sequence([(8, 6), (9, 8)]) == "第9行 第7列 -> 第10行 第9列"
+    assert format_analysis_summary(None) == ""
+
+
+def test_settings_dialog_module_exports_open_function():
+    from wuziqi_detector.ui.settings_dialog import open_settings_dialog
+
+    assert callable(open_settings_dialog)
+
+
+def test_overlay_module_exports_overlay_classes():
+    from wuziqi_detector.ui.overlays import BoardQuadCalibrationOverlay, ScreenSelectionOverlay
+
+    assert ScreenSelectionOverlay.__name__ == "ScreenSelectionOverlay"
+    assert BoardQuadCalibrationOverlay.__name__ == "BoardQuadCalibrationOverlay"
 
 
 def test_cancel_recommendation_closes_running_engine_session():
@@ -93,6 +116,15 @@ def test_app_initializes_thinking_visual_trust_state():
     assert app.thinking_untrusted_reason is None
     assert app.pending_finished_recommendation is None
     assert app.thinking_board_snapshot is None
+
+
+def test_app_can_initialize_application_kernel_without_tk_runtime():
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+
+    app._init_application_kernel()
+
+    assert app.application_kernel.state.board.current is None
+    assert app.application_kernel.state.recommendation.in_progress is False
 
 
 def test_start_recommendation_resets_visual_trust_and_snapshots_board():
@@ -382,6 +414,13 @@ def test_click_screen_point_logs_selected_click_mode(caplog):
     assert "auto click mode=hover_then_click point=(140, 260)" in caplog.text
 
 
+def test_win32_input_adapter_exports_click_function():
+    from wuziqi_detector.adapters import win32_input
+
+    assert hasattr(win32_input, "click_screen_point")
+    assert hasattr(win32_input, "enable_windows_dpi_awareness")
+
+
 def test_click_screen_point_hover_then_click_activates_target_and_uses_send_input():
     events = []
 
@@ -408,9 +447,9 @@ def test_click_screen_point_hover_then_click_activates_target_and_uses_send_inpu
         user32 = FakeUser32()
 
     with (
-        patch.object(app_module.os, "name", "nt"),
-        patch.object(app_module.ctypes, "windll", FakeWindll(), create=True),
-        patch.object(app_module.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
     ):
         assert app_module.click_screen_point((100, 200), hover_then_click=True)
 
@@ -439,9 +478,9 @@ def test_click_screen_point_falls_back_to_mouse_event_when_send_input_is_unavail
         user32 = FakeUser32()
 
     with (
-        patch.object(app_module.os, "name", "nt"),
-        patch.object(app_module.ctypes, "windll", FakeWindll(), create=True),
-        patch.object(app_module.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
     ):
         assert app_module.click_screen_point((100, 200))
 
@@ -1326,6 +1365,40 @@ def test_update_recommendation_ignores_low_confidence_change_while_thinking():
     assert np.array_equal(app.previous_board, original_board)
 
 
+def test_apply_board_change_updates_application_kernel_board_snapshot():
+    from wuziqi_detector.game_logic import BoardChange, BoardDiff
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app._init_application_kernel()
+    app.previous_board = None
+    app.move_history = []
+    app.board_tracker = BoardTracker(stable_move_frames=1)
+    app.recommended_move = None
+    app.recommendation_note = ""
+    app.recommendation_source = ""
+    app.recommendation_in_progress = False
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.auto_play_pending_move = None
+    app._start_recommendation = lambda *args, **kwargs: None
+    app._sync_board_tracker_from_app = lambda: None
+
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    change = BoardChange(
+        kind="normal_opponent_move",
+        move=(7, 7),
+        diff=BoardDiff(added=[(7, 7, BLACK)], removed=[]),
+    )
+
+    app._apply_board_change(board, change, WHITE)
+
+    snapshot = app.application_kernel.state.board.current
+    assert snapshot is not None
+    assert snapshot.board[7, 7] == BLACK
+    assert snapshot.move_history[-1] == (7, 7, BLACK)
+
+
 def test_update_recommendation_marks_visual_untrusted_while_thinking_on_rejected_preview():
     class FakeColorVar:
         def get(self):
@@ -1543,6 +1616,58 @@ def test_finish_recommendation_holds_result_after_untrusted_visual_frame():
     assert app.recommended_move is None
     assert auto_play_calls == []
     assert "等待" in app.status_var.value
+
+
+def test_finish_recommendation_updates_application_kernel_result():
+    class FakeBoolVar:
+        def get(self):
+            return False
+
+    class FakeStatus:
+        def set(self, value):
+            self.value = value
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app._init_application_kernel()
+    app.recommendation_request_id = 1
+    app.application_kernel.handle(StartRecommendationCommand(reason="test"))
+    app.recommendation_in_progress = True
+    app.recommended_move = None
+    app.recommendation_source = "无"
+    app.recommendation_note = ""
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.pending_recommendation = None
+    app.pending_finished_recommendation = None
+    app.thinking_visual_untrusted = False
+    app.thinking_board_change_candidate = None
+    app.auto_play_enabled_var = FakeBoolVar()
+    app.auto_play_pending_move = None
+    app.auto_played_request_id = None
+    app.previous_board = np.zeros((15, 15), dtype=np.uint8)
+    app.image_bgr = None
+    app.last_detection_result = None
+    app.status_var = FakeStatus()
+    app.match_time_used_ms = 0
+    app._stop_thinking_progress = lambda *args, **kwargs: None
+    app.refresh_preview = lambda: None
+
+    result = {
+        "request_id": 1,
+        "move": (7, 7),
+        "source": "engine",
+        "status": "engine",
+        "urgent_moves": [],
+        "engine_move": (7, 7),
+        "candidates": [],
+        "analysis": None,
+        "elapsed_ms": 1000,
+        "error": None,
+    }
+
+    app._finish_recommendation(result)
+
+    assert app.application_kernel.state.recommendation.result.move == (7, 7)
 
 
 def test_update_recommendation_accepts_held_result_when_trusted_board_matches_snapshot():
@@ -1977,6 +2102,55 @@ def test_compute_recommendation_keeps_time_margin_for_poison_checks():
     )
 
     assert 6500 <= engine.timeouts[0] <= 7000
+
+
+def test_select_non_poisoned_engine_move_directly_keeps_safe_engine_move(monkeypatch):
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.match_time_used_ms = 0
+    board = np.zeros((15, 15), dtype=np.uint8)
+
+    class FakeEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            return EngineAnalysis(move=(6, 6), lines=[EngineLine(depth="1", eval_text="0", pv=[])], candidates=[])
+
+    monkeypatch.setattr(app, "_two_ply_candidate_result", lambda *args, **kwargs: (None, 12))
+
+    move = app._select_non_poisoned_engine_move(
+        board,
+        WHITE,
+        FakeEngine(),
+        EngineSettings(),
+        (7, 7),
+        [(7, 7)],
+        [],
+        time.perf_counter() + 10,
+    )
+
+    assert move == (7, 7)
+
+
+def test_select_non_poisoned_engine_move_directly_keeps_longest_survival_candidate():
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.match_time_used_ms = 0
+    board = np.zeros((15, 15), dtype=np.uint8)
+
+    class FakeEngine:
+        def analyze(self, board, own_color, settings, timeout_ms, move_history=None, time_left_ms=None):
+            return EngineAnalysis(move=(6, 6), lines=[EngineLine(depth="1", eval_text="+M3", pv=[])], candidates=[])
+
+    move = app._select_non_poisoned_engine_move(
+        board,
+        WHITE,
+        FakeEngine(),
+        EngineSettings(),
+        (7, 7),
+        [(7, 7)],
+        [],
+        time.perf_counter() + 10,
+        allow_expanded_poison_check=False,
+    )
+
+    assert move == (7, 7)
 
 
 def test_compute_recommendation_balanced_mode_uses_configured_engine_budget():

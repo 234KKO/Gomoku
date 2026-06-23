@@ -1,0 +1,11 @@
+{
+  "reason": "manual_error_export",
+  "mode": "legacy",
+  "frame_id": null,
+  "image": "frame.png",
+  "exported_at": "2026-06-22T06:27:50.545204+00:00",
+  "found": true,
+  "method": "projection",
+  "horizontal_count": 15,
+  "vertical_count": 15
+}

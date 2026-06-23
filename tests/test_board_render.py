@@ -16,6 +16,15 @@ def test_render_trusted_board_draws_board_and_stones():
     assert np.unique(image.reshape(-1, 3), axis=0).shape[0] > 3
 
 
+def test_render_trusted_board_uses_warm_board_color_in_bgr():
+    board = np.zeros((15, 15), dtype=np.uint8)
+
+    image = render_trusted_board(board, size=360)
+    background = image[10, 10]
+
+    assert int(background[2]) > int(background[0])
+
+
 def test_render_trusted_board_marks_observation_differences():
     board = np.zeros((15, 15), dtype=np.uint8)
     board[7, 7] = BLACK
