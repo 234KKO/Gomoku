@@ -71,8 +71,6 @@ from wuziqi_detector.services.sync.board_sync import (
     expected_next_color as sync_expected_next_color,
     is_missed_own_move_then_opponent_reply as sync_is_missed_own_move_then_opponent_reply,
     is_opponent_move_during_own_turn as sync_is_opponent_move_during_own_turn,
-    is_stable_eligible_thinking_change as sync_is_stable_eligible_thinking_change,
-    thinking_change_signature as sync_thinking_change_signature,
 )
 from wuziqi_detector.ui.overlays import BoardQuadCalibrationOverlay, ScreenSelectionOverlay
 from wuziqi_detector.ui.settings_dialog import open_settings_dialog
@@ -1366,18 +1364,6 @@ class WuziqiDetectorApp(tk.Tk):
             pending_move=self.auto_play_pending_move,
             confidence=getattr(result, "confidence", None),
             skip_stability=True,
-        )
-
-    def _thinking_change_signature(self, board, change):
-        return sync_thinking_change_signature(board, change)
-
-    def _is_stable_eligible_thinking_change(self, change, board, own_color) -> bool:
-        return sync_is_stable_eligible_thinking_change(
-            change,
-            board,
-            own_color,
-            previous_board=self.previous_board,
-            is_legal_catchup_change=self._current_board_tracker().is_legal_catchup_change,
         )
 
     def _expected_next_color(self, board):
