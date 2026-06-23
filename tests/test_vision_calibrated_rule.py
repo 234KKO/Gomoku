@@ -283,6 +283,34 @@ def test_calibrated_rule_vision_uses_visible_grid_when_saved_quad_read_floods(tm
     assert observation.stones[7, 8] == WHITE
 
 
+def test_calibrated_rule_vision_prefers_visible_grid_when_saved_quad_is_stale(tmp_path) -> None:
+    quad_path = tmp_path / "board_quad.json"
+    save_board_quad(
+        quad_path,
+        np.array(
+            [
+                [29.0, 23.0],
+                [766.0, 23.0],
+                [772.0, 763.0],
+                [34.0, 760.0],
+            ],
+            dtype=np.float32,
+        ),
+    )
+    frame = cv2.imread(r"img/image copy 5.png")
+    assert frame is not None
+    vision = CalibratedRuleVision(quad_path=quad_path, output_size=512)
+
+    observation = vision.observe(frame)
+
+    assert observation.method == "calibrated_rule_opencv_grid"
+    assert observation.intersections is not None
+    assert float(observation.intersections[-1, -1, 0]) > 1000
+    assert float(observation.intersections[-1, -1, 1]) > 1000
+    assert int(np.count_nonzero(observation.stones == BLACK)) == 4
+    assert int(np.count_nonzero(observation.stones == WHITE)) == 2
+
+
 def test_calibrated_rule_vision_discards_locked_grid_read_flooded_with_single_color(tmp_path, monkeypatch) -> None:
     import wuziqi_detector.vision.calibrated_rule as calibrated_rule
 

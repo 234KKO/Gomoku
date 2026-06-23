@@ -223,7 +223,10 @@ class CalibratedRuleVision:
         if (
             grid_result.found
             and grid_result.stones is not None
-            and not self._quad_fits_frame(quad, frame_bgr.shape)
+            and (
+                not self._quad_fits_frame(quad, frame_bgr.shape)
+                or self._saved_quad_is_stale_for_detected_grid(grid_result, quad)
+            )
         ):
             self._locked_grid_result = grid_result
             return self._observation_from_grid_result(
@@ -297,6 +300,45 @@ class CalibratedRuleVision:
             ],
             dtype=np.float32,
         )
+
+    def _saved_quad_is_stale_for_detected_grid(self, grid_result, quad: np.ndarray) -> bool:
+        if grid_result.intersections is None:
+            return False
+
+        saved_bbox = self._quad_bbox(quad)
+        detected_bbox = self._quad_bbox(self._quad_from_grid_result(grid_result))
+        saved_area = self._bbox_area(saved_bbox)
+        detected_area = self._bbox_area(detected_bbox)
+        if saved_area <= 0.0 or detected_area <= 0.0:
+            return False
+
+        overlap_area = self._bbox_intersection_area(saved_bbox, detected_bbox)
+        saved_overlap = overlap_area / saved_area
+        area_ratio = saved_area / detected_area
+        return bool(saved_overlap >= 0.70 and area_ratio <= 0.85)
+
+    def _quad_bbox(self, quad: np.ndarray) -> tuple[float, float, float, float]:
+        points = np.asarray(quad, dtype=np.float32)
+        return (
+            float(np.min(points[:, 0])),
+            float(np.min(points[:, 1])),
+            float(np.max(points[:, 0])),
+            float(np.max(points[:, 1])),
+        )
+
+    def _bbox_area(self, bbox: tuple[float, float, float, float]) -> float:
+        return max(0.0, bbox[2] - bbox[0]) * max(0.0, bbox[3] - bbox[1])
+
+    def _bbox_intersection_area(
+        self,
+        first: tuple[float, float, float, float],
+        second: tuple[float, float, float, float],
+    ) -> float:
+        x0 = max(first[0], second[0])
+        y0 = max(first[1], second[1])
+        x1 = min(first[2], second[2])
+        y1 = min(first[3], second[3])
+        return max(0.0, x1 - x0) * max(0.0, y1 - y0)
 
     def _grid_matches_saved_quad(self, grid_result, quad: np.ndarray) -> bool:
         if grid_result.intersections is None:
