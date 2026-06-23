@@ -1159,10 +1159,14 @@ class WuziqiDetectorApp(tk.Tk):
             logger.info("auto_play_sync pending_confirmed move=%s own_color=%s", pending_move, own_color)
             logger.info("auto play move confirmed move=%s", pending_move)
             self.auto_play_pending_move = None
+            self.auto_play_confirm_pending = False
+            self.auto_play_confirm_clicked = False
         elif board[pending_move] == opponent_color(own_color):
             logger.info("auto_play_sync pending_occupied_by_opponent move=%s own_color=%s", pending_move, own_color)
             logger.info("auto play pending move occupied by opponent move=%s", pending_move)
             self.auto_play_pending_move = None
+            self.auto_play_confirm_pending = False
+            self.auto_play_confirm_clicked = False
         else:
             logger.info("auto_play_sync pending_still_waiting move=%s observed=%s own_color=%s", pending_move, int(board[pending_move]), own_color)
 
@@ -1270,6 +1274,8 @@ class WuziqiDetectorApp(tk.Tk):
             self.candidate_moves = []
             self.engine_analysis = None
             self.auto_play_pending_move = None
+            self.auto_play_confirm_pending = False
+            self.auto_play_confirm_clicked = False
         elif change.kind == "no_change" and self.recommended_move is None and not self.recommendation_in_progress:
             if self._is_own_turn(board, own_color):
                 self.recommendation_note = "当前轮到我方，重新开始思考"
@@ -1811,6 +1817,8 @@ class WuziqiDetectorApp(tk.Tk):
 
         self.auto_played_request_id = request_id
         self.auto_play_pending_move = move
+        self.auto_play_confirm_pending = True
+        self.auto_play_confirm_clicked = False
         logger.info("auto_play_sync clicked request_id=%s move=%s point=%s pending_move=%s", request_id, move, point, self.auto_play_pending_move)
         logger.info("auto play clicked request_id=%s move=%s point=%s", request_id, move, point)
         self.status_var.set(f"{self.status_var.get()}\n自动落子：已点击 {point[0]}, {point[1]}")
@@ -1849,6 +1857,7 @@ class WuziqiDetectorApp(tk.Tk):
             if self.auto_play_pending_move is None:
                 return
             if self.capture_tracked_region():
+                self._try_auto_play_confirm_button()
                 self._detect_loaded_image(show_busy=False)
             next_delays = remaining[1:]
             if next_delays:

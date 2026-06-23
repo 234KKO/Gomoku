@@ -591,6 +591,53 @@ def test_auto_play_clicks_once_for_finished_recommendation():
     assert app.auto_played_request_id == 12
 
 
+def test_auto_play_sets_confirm_pending_after_clicking_move():
+    class FakeVar:
+        def get(self):
+            return True
+
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    class FakeStatus:
+        def get(self):
+            return ""
+
+        def set(self, value):
+            self.value = value
+
+    intersections = np.zeros((15, 15, 2), dtype=np.float32)
+    intersections[7, 7] = [20, 30]
+    stones = np.zeros((15, 15), dtype=np.uint8)
+    stones[7, 8] = BLACK
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.auto_play_enabled_var = FakeVar()
+    app.own_color_var = FakeColorVar()
+    app.auto_played_request_id = None
+    app.auto_play_pending_move = None
+    app.auto_play_confirm_pending = False
+    app.auto_play_confirm_clicked = False
+    app.continuous_after_id = object()
+    app.last_capture_scaled_rect = (100, 200, 500, 600)
+    app.last_detection_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=intersections,
+        stones=stones,
+    )
+    app.status_var = FakeStatus()
+    app._click_screen_point = lambda point: None
+    app._schedule_fast_redetect = lambda: None
+
+    app._maybe_auto_play_recommendation({"request_id": 12, "move": (7, 7)})
+
+    assert app.auto_play_confirm_pending is True
+    assert app.auto_play_confirm_clicked is False
+
+
 def test_auto_play_uses_state_detection_snapshot_instead_of_observed_noise():
     class FakeVar:
         def get(self):
@@ -764,6 +811,22 @@ def test_auto_play_confirm_button_clicks_only_once(monkeypatch):
     assert app._try_auto_play_confirm_button() is True
     assert app._try_auto_play_confirm_button() is False
     assert clicks == [(140, 230)]
+
+
+def test_fast_redetect_tries_confirm_button_before_detecting_board():
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.tracked_region_rect = (10, 20, 30, 40)
+    app.continuous_after_id = object()
+    app.auto_play_pending_move = (7, 7)
+    calls = []
+    app.after = lambda _delay, callback: callback()
+    app.capture_tracked_region = lambda: calls.append("capture") or True
+    app._try_auto_play_confirm_button = lambda: calls.append("confirm") or True
+    app._detect_loaded_image = lambda show_busy: calls.append(("detect", show_busy))
+
+    app._schedule_fast_redetect(delays_ms=(1, 2))
+
+    assert calls == ["capture", "confirm", ("detect", False)]
 
 
 def test_update_recommendation_releases_pending_move_when_opponent_occupies_it():
