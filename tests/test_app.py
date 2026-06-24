@@ -4462,3 +4462,37 @@ def test_accept_finished_recommendation_auto_saves_forced_loss(tmp_path):
     app._accept_finished_recommendation(result)
 
     assert app.failure_games_path.exists()
+
+
+def test_open_failure_replay_viewer_reports_missing_pyside6(monkeypatch, tmp_path):
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.failure_games_path = tmp_path / "failure_games.jsonl"
+    app.status_var = _FailureStatus()
+    launched = []
+
+    monkeypatch.setattr(app_module, "_pyside6_import_error", lambda: "missing Qt DLL")
+    monkeypatch.setattr(app_module.subprocess, "Popen", lambda command: launched.append(command))
+
+    app._open_failure_replay_viewer()
+
+    assert launched == []
+    assert "PySide6" in app.status_var.message
+
+
+def test_detect_loaded_image_logs_detection_exception(monkeypatch):
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.image_bgr = np.zeros((1, 1, 3), dtype=np.uint8)
+    app.status_var = _FailureStatus()
+    app.update_idletasks = lambda: None
+    app.refresh_preview = lambda: None
+    app._set_busy = lambda _busy: None
+    app._detect_board_state = lambda _image: (_ for _ in ()).throw(RuntimeError("boom"))
+    errors = []
+
+    monkeypatch.setattr(app_module.messagebox, "showerror", lambda title, message: None)
+    monkeypatch.setattr(app_module.logger, "exception", lambda *args, **kwargs: errors.append(args))
+
+    app._detect_loaded_image(show_busy=False)
+
+    assert errors
+    assert "detection failed" in errors[0][0]

@@ -223,6 +223,14 @@ def _click_mode_uses_confirm_button(value: str) -> bool:
     return _click_mode_key(value) == "single_confirm"
 
 
+def _pyside6_import_error() -> str | None:
+    try:
+        __import__("PySide6")
+    except Exception as exc:
+        return str(exc)
+    return None
+
+
 def _board_state_signature(board):
     if board is None:
         return None
@@ -717,6 +725,7 @@ class WuziqiDetectorApp(tk.Tk):
                     f"竖线候选：{len(result.vertical_lines)} 条\n建议使用光照均匀、棋盘占画面较大的图片。"
                 )
         except Exception as exc:
+            logger.exception("detection failed: %s", exc)
             messagebox.showerror("检测失败", f"检测过程中发生错误：{exc}")
             self.status_var.set("检测失败，请查看图片或重新框选区域。")
         finally:
@@ -2014,6 +2023,19 @@ class WuziqiDetectorApp(tk.Tk):
 
     def _open_failure_replay_viewer(self):
         path = self.__dict__.get("failure_games_path", DEFAULT_FAILURE_GAMES_PATH)
+        pyside6_error = _pyside6_import_error()
+        if pyside6_error is not None:
+            message = (
+                "无法加载 PySide6，请先运行：python -m pip install --user PySide6"
+                f"\n错误：{pyside6_error}"
+            )
+            logger.error("failure replay viewer missing dependency PySide6")
+            self.status_var.set(message)
+            try:
+                messagebox.showwarning("无法打开失败棋谱库", message)
+            except Exception:
+                pass
+            return
         command = [
             sys.executable,
             "-m",
