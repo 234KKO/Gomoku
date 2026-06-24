@@ -2,6 +2,8 @@ import tkinter as tk
 import logging
 import os
 import queue
+import subprocess
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -21,11 +23,17 @@ from wuziqi_detector.adapters.win32_input import (
     MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP,
     MOUSEINPUT,
+    MK_LBUTTON,
     POINT,
+    WM_LBUTTONDOWN,
+    WM_LBUTTONUP,
+    WM_MOUSEMOVE,
     _activate_window_at_point,
     _send_mouse_button_event,
     click_screen_point,
+    click_screen_point_via_window_message,
     enable_windows_dpi_awareness,
+    probe_cursor_move,
 )
 from wuziqi_detector.board_render import compose_detection_with_trusted_board
 from wuziqi_detector.board_tracker import BoardTracker
@@ -42,6 +50,11 @@ from wuziqi_detector.engine import (
     apply_engine_settings_to_config_file,
     discover_engine_path,
 )
+from wuziqi_detector.failure_games import (
+    DEFAULT_FAILURE_GAMES_PATH,
+    append_failure_record,
+    create_failure_record,
+)
 from wuziqi_detector.game_logic import (
     BLACK,
     TacticalRecommendation,
@@ -56,6 +69,7 @@ from wuziqi_detector.logging_utils import configure_logging
 from wuziqi_detector.move_event import detect_fast_move_event
 from wuziqi_detector.opening_book import (
     OpeningBook,
+    history_to_sequence,
     load_anti_book_entries,
     load_book_entries,
     load_counter_book_entries,
@@ -87,6 +101,7 @@ CLICK_MODE_OPTIONS = (
     ("hover_then_click", "先移到落点，红框后单击"),
     ("hover_then_double_click", "先移到落点，红框后双击"),
     ("single_confirm", "单击落子后点绿色确认"),
+    ("window_message", "窗口消息单击（测试）"),
 )
 CLICK_MODE_LABELS = dict(CLICK_MODE_OPTIONS)
 CLICK_MODE_KEYS_BY_LABEL = {label: key for key, label in CLICK_MODE_OPTIONS}
@@ -206,6 +221,13 @@ def _click_mode_label(value: str) -> str:
 
 def _click_mode_uses_confirm_button(value: str) -> bool:
     return _click_mode_key(value) == "single_confirm"
+
+
+def _board_state_signature(board):
+    if board is None:
+        return None
+    array = np.asarray(board)
+    return tuple(array.shape), str(array.dtype), array.tobytes()
 
 
 def _default_opening_book() -> OpeningBook:
@@ -407,8 +429,11 @@ class WuziqiDetectorApp(tk.Tk):
         self.auto_play_pending_move = None
         self.auto_play_confirm_pending = False
         self.auto_play_confirm_clicked = False
+        self.no_move_recommendation_board_signature = None
         self.previous_board = None
         self.move_history = []
+        self.failure_games_path = DEFAULT_FAILURE_GAMES_PATH
+        self.last_saved_failure_sequence = None
         self.engine_path = None
         self.recommended_move = None
         self.recommendation_source = "无"
@@ -551,7 +576,21 @@ class WuziqiDetectorApp(tk.Tk):
         self.settings_button = ttk.Button(sidebar, text="设置", command=self._open_settings_dialog)
         self.settings_button.grid(row=12, column=0, sticky="ew", pady=(8, 4))
 
-        ttk.Separator(sidebar).grid(row=13, column=0, sticky="ew", pady=14)
+        failure_frame = ttk.LabelFrame(sidebar, text="失败复盘", padding=(10, 8))
+        failure_frame.grid(row=13, column=0, sticky="ew", pady=(10, 4))
+        failure_frame.columnconfigure(0, weight=1)
+        ttk.Button(
+            failure_frame,
+            text="保存当前失败局",
+            command=self._on_save_failure_game_clicked,
+        ).grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        ttk.Button(
+            failure_frame,
+            text="失败棋谱库",
+            command=self._open_failure_replay_viewer,
+        ).grid(row=1, column=0, sticky="ew")
+
+        ttk.Separator(sidebar).grid(row=14, column=0, sticky="ew", pady=14)
 
         notes = (
             "算法流程：\n"
@@ -561,10 +600,10 @@ class WuziqiDetectorApp(tk.Tk):
             "4. 横纵线聚类成 15x15\n"
             "5. 计算交点并绘制结果"
         )
-        ttk.Label(sidebar, text=notes, justify="left", wraplength=220).grid(row=14, column=0, sticky="w")
+        ttk.Label(sidebar, text=notes, justify="left", wraplength=220).grid(row=15, column=0, sticky="w")
 
-        ttk.Separator(sidebar).grid(row=15, column=0, sticky="ew", pady=14)
-        ttk.Label(sidebar, textvariable=self.status_var, justify="left", wraplength=230).grid(row=16, column=0, sticky="w")
+        ttk.Separator(sidebar).grid(row=16, column=0, sticky="ew", pady=14)
+        ttk.Label(sidebar, textvariable=self.status_var, justify="left", wraplength=230).grid(row=17, column=0, sticky="w")
 
         preview_frame = ttk.Frame(self, padding=(0, 18, 18, 18))
         preview_frame.grid(row=0, column=1, sticky="nsew")
@@ -603,6 +642,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.auto_play_pending_move = None
         self.auto_play_confirm_pending = False
         self.auto_play_confirm_clicked = False
+        self.no_move_recommendation_board_signature = None
         self.thinking_board_change_candidate = None
         self._clear_thinking_visual_trust_state()
         self.move_history = []
@@ -707,6 +747,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.locked_board_detection = None
         self.last_detection_result = None
         self.last_state_detection_result = None
+        self.no_move_recommendation_board_signature = None
         self.status_var.set(f"已切换棋盘平台：{self.current_board_profile.display_name}")
 
     def _create_vision_engine(self, profile):
@@ -851,6 +892,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.auto_play_pending_move = None
         self.auto_play_confirm_pending = False
         self.auto_play_confirm_clicked = False
+        self.no_move_recommendation_board_signature = None
         self.thinking_board_change_candidate = None
         self._clear_thinking_visual_trust_state()
         self.status_var.set("请在屏幕上拖拽框选五子棋棋盘区域。")
@@ -1135,6 +1177,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.auto_play_pending_move = None
         self.auto_play_confirm_pending = False
         self.auto_play_confirm_clicked = False
+        self.no_move_recommendation_board_signature = None
         self.thinking_board_change_candidate = None
         self._clear_thinking_visual_trust_state()
 
@@ -1275,8 +1318,17 @@ class WuziqiDetectorApp(tk.Tk):
             self.auto_play_confirm_clicked = False
         elif change.kind == "no_change" and self.recommended_move is None and not self.recommendation_in_progress:
             if self._is_own_turn(board, own_color):
-                self.recommendation_note = "当前轮到我方，重新开始思考"
-                self._start_recommendation(board, own_color, self.recommendation_note, self.move_history)
+                board_signature = _board_state_signature(board)
+                if (
+                    self.__dict__.get("no_move_recommendation_board_signature") is not None
+                    and self.no_move_recommendation_board_signature == board_signature
+                ):
+                    self.recommendation_source = "等待棋盘变化"
+                    self.recommendation_note = "当前局面没有可用推荐，等待棋盘变化或手动重新思考"
+                    logger.info("skipped repeated recommendation after no-move result on unchanged board")
+                else:
+                    self.recommendation_note = "当前轮到我方，重新开始思考"
+                    self._start_recommendation(board, own_color, self.recommendation_note, self.move_history)
             else:
                 self.recommendation_source = "等待对方落子"
 
@@ -1447,6 +1499,7 @@ class WuziqiDetectorApp(tk.Tk):
             logger.info("recommendation replaced running search note=%s", note)
             self._cancel_recommendation()
 
+        self.no_move_recommendation_board_signature = None
         self.thinking_board_change_candidate = None
         self.thinking_visual_untrusted = False
         self.thinking_untrusted_reason = None
@@ -1615,12 +1668,21 @@ class WuziqiDetectorApp(tk.Tk):
             format_move(self.recommended_move),
             self.recommendation_source,
         )
+        if result["move"] is None:
+            detection_result = self.__dict__.get("last_state_detection_result") or self.__dict__.get("last_detection_result")
+            self.no_move_recommendation_board_signature = _board_state_signature(
+                getattr(detection_result, "stones", None)
+            )
+        else:
+            self.no_move_recommendation_board_signature = None
         analysis_summary = format_analysis_summary(self.engine_analysis)
         self.status_var.set(
             f"思考完成\n推荐落点：{format_move(self.recommended_move)}\n"
             f"推荐来源：{self.recommendation_source}\n用时：{result['elapsed_ms'] / 1000:.1f}s"
             + (f"\n{analysis_summary}" if analysis_summary else "")
         )
+        if _analysis_shows_forced_loss(self.engine_analysis):
+            self._save_current_failure_game(reason="forced_loss", source="auto")
         self._maybe_auto_play_recommendation(result)
         if self.image_bgr is not None and self.last_detection_result is not None:
             self.result_image_bgr = self._build_result_preview(self.last_detection_result)
@@ -1750,6 +1812,11 @@ class WuziqiDetectorApp(tk.Tk):
 
     def _click_screen_point(self, point):
         click_mode = _click_mode_key(self.click_mode_var.get())
+        if click_mode == "window_message":
+            logger.info("auto click mode=%s point=%s", click_mode, point)
+            if not click_screen_point_via_window_message(point):
+                raise RuntimeError("窗口消息单击失败")
+            return
         double_click = click_mode in {"double", "hover_then_double_click"}
         hover_then_click = click_mode in {"hover_then_click", "hover_then_double_click"}
         logger.info(
@@ -1889,6 +1956,77 @@ class WuziqiDetectorApp(tk.Tk):
         else:
             self.status_var.set("自动落子已关闭")
 
+    def _latest_loss_eval_text(self):
+        analysis = self.__dict__.get("engine_analysis")
+        if analysis is None:
+            return ""
+        for line in analysis.lines:
+            eval_text = line.eval_text.strip()
+            if eval_text.upper().startswith("-M"):
+                return eval_text
+        return ""
+
+    def _save_current_failure_game(self, *, reason, source):
+        history = list(self.__dict__.get("move_history") or [])
+        if not history:
+            self.status_var.set("没有可保存的失败棋谱")
+            return False
+
+        sequence = history_to_sequence(history)
+        if self.__dict__.get("last_saved_failure_sequence") == sequence:
+            self.status_var.set("失败棋谱已保存")
+            return False
+
+        record = create_failure_record(
+            history,
+            reason=reason,
+            own_color=self._own_color(),
+            eval_text=self._latest_loss_eval_text(),
+            source=source,
+        )
+        path = self.__dict__.get("failure_games_path", DEFAULT_FAILURE_GAMES_PATH)
+        try:
+            appended = append_failure_record(path, record)
+        except Exception as exc:
+            logger.exception("failure game save failed: %s", exc)
+            self.status_var.set(f"失败棋谱保存失败：{exc}")
+            return False
+
+        self.last_saved_failure_sequence = sequence
+        if not appended:
+            self.status_var.set("失败棋谱已存在")
+            return False
+
+        logger.info(
+            "failure game saved sequence=%s reason=%s source=%s path=%s",
+            record.sequence,
+            record.reason,
+            record.source,
+            path,
+        )
+        prefix = "已自动保存失败棋谱" if source == "auto" else "已保存失败棋谱"
+        self.status_var.set(f"{prefix}：{record.sequence}")
+        return True
+
+    def _on_save_failure_game_clicked(self):
+        self._save_current_failure_game(reason="manual", source="manual")
+
+    def _open_failure_replay_viewer(self):
+        path = self.__dict__.get("failure_games_path", DEFAULT_FAILURE_GAMES_PATH)
+        command = [
+            sys.executable,
+            "-m",
+            "wuziqi_detector.ui.failure_replay",
+            str(path),
+        ]
+        try:
+            subprocess.Popen(command)
+        except Exception as exc:
+            logger.exception("failure replay viewer launch failed: %s", exc)
+            self.status_var.set(f"失败棋谱库打开失败：{exc}")
+            return
+        self.status_var.set("已打开失败棋谱库")
+
     def _recommendation_source_text(self, status, engine_source):
         if status == "win_now":
             return "本地战术：一手取胜"
@@ -1920,6 +2058,7 @@ class WuziqiDetectorApp(tk.Tk):
         self._reset_board_tracker()
         self.auto_played_request_id = None
         self.auto_play_pending_move = None
+        self.no_move_recommendation_board_signature = None
         self.thinking_board_change_candidate = None
         self._clear_thinking_visual_trust_state()
         logger.info("own color changed own_color=%s", self._own_color())
@@ -1952,6 +2091,22 @@ class WuziqiDetectorApp(tk.Tk):
 
     def _open_settings_dialog(self):
         return open_settings_dialog(self)
+
+    def _run_input_probe_clicked(self):
+        result = probe_cursor_move()
+        if result.supported and result.moved:
+            message = (
+                f"键鼠输入自检：成功 起点={result.start} 目标={result.target} "
+                f"SetCursorPos后={result.after_set_cursor} 还原={result.restored}"
+            )
+        else:
+            message = (
+                f"键鼠输入自检：失败 reason={result.reason} 起点={result.start} 目标={result.target} "
+                f"SetCursorPos后={result.after_set_cursor} 绝对移动后={result.after_absolute_move} "
+                f"last_error={result.set_cursor_last_error} absolute_move_sent={result.absolute_move_sent}"
+            )
+        logger.info("input probe clicked %s", result)
+        self.status_var.set(message)
 
     def _set_busy(self, busy):
         state = "disabled" if busy else "normal"

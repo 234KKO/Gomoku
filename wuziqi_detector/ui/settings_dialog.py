@@ -113,8 +113,12 @@ def open_settings_dialog(app):
         command=app.on_auto_play_changed,
     ).grid(row=7, column=0, columnspan=2, sticky="w", pady=4)
 
+    ttk.Button(frame, text="键鼠输入自检", command=app._run_input_probe_clicked).grid(
+        row=8, column=0, columnspan=2, sticky="ew", pady=(8, 4)
+    )
+
     ttk.Button(frame, text="关闭", command=dlg.destroy).grid(
-        row=8, column=0, columnspan=2, pady=(12, 0)
+        row=9, column=0, columnspan=2, pady=(12, 0)
     )
 
     app.update_idletasks()

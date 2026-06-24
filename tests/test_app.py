@@ -297,6 +297,7 @@ def test_settings_dialog_exposes_click_mode_switch():
     labels = []
     radio_buttons = []
     combo_boxes = []
+    buttons = []
 
     class FakeWidget:
         def __init__(self, *_args, **_kwargs):
@@ -351,6 +352,11 @@ def test_settings_dialog_exposes_click_mode_switch():
             combo_boxes.append(kwargs)
             super().__init__(*_args, **kwargs)
 
+    class FakeButton(FakeWidget):
+        def __init__(self, *_args, **kwargs):
+            buttons.append(kwargs)
+            super().__init__(*_args, **kwargs)
+
     app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
     app.own_color_var = object()
     app.thread_count_var = object()
@@ -379,7 +385,7 @@ def test_settings_dialog_exposes_click_mode_switch():
         patch.object(app_module.ttk, "Spinbox", FakeWidget),
         patch.object(app_module.ttk, "Checkbutton", FakeWidget),
         patch.object(app_module.ttk, "Radiobutton", FakeRadioButton),
-        patch.object(app_module.ttk, "Button", FakeWidget),
+        patch.object(app_module.ttk, "Button", FakeButton),
     ):
         app._open_settings_dialog()
 
@@ -403,8 +409,10 @@ def test_settings_dialog_exposes_click_mode_switch():
         "先移到落点，红框后单击",
         "先移到落点，红框后双击",
         "单击落子后点绿色确认",
+        "窗口消息单击（测试）",
     )
     assert app_module._click_mode_key("单击落子后点绿色确认") == "single_confirm"
+    assert app_module._click_mode_key("窗口消息单击（测试）") == "window_message"
     assert len(think_mode_boxes) == 1
     assert think_mode_boxes[0].get("state") == "readonly"
     assert think_mode_boxes[0].get("values") == (
@@ -414,6 +422,68 @@ def test_settings_dialog_exposes_click_mode_switch():
         "稳健战斗",
         "深度分析",
     )
+    assert any(button.get("text") == "键鼠输入自检" and button.get("command") == app._run_input_probe_clicked for button in buttons)
+
+
+def test_run_input_probe_clicked_reports_success_to_status():
+    class FakeStatus:
+        def __init__(self):
+            self.value = ""
+
+        def set(self, value):
+            self.value = value
+
+    class ProbeResult:
+        supported = True
+        moved = True
+        reason = "moved"
+        start = (100, 200)
+        target = (140, 200)
+        after_set_cursor = (140, 200)
+        after_absolute_move = None
+        restored = (100, 200)
+        set_cursor_last_error = None
+        absolute_move_sent = None
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.status_var = FakeStatus()
+
+    with patch.object(app_module, "probe_cursor_move", lambda: ProbeResult()):
+        app._run_input_probe_clicked()
+
+    assert "键鼠输入自检：成功" in app.status_var.value
+    assert "起点=(100, 200)" in app.status_var.value
+    assert "目标=(140, 200)" in app.status_var.value
+
+
+def test_run_input_probe_clicked_reports_failure_to_status():
+    class FakeStatus:
+        def __init__(self):
+            self.value = ""
+
+        def set(self, value):
+            self.value = value
+
+    class ProbeResult:
+        supported = True
+        moved = False
+        reason = "cursor_did_not_reach_target"
+        start = (100, 200)
+        target = (140, 200)
+        after_set_cursor = (100, 200)
+        after_absolute_move = (100, 200)
+        restored = (100, 200)
+        set_cursor_last_error = 5
+        absolute_move_sent = False
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.status_var = FakeStatus()
+
+    with patch.object(app_module, "probe_cursor_move", lambda: ProbeResult()):
+        app._run_input_probe_clicked()
+
+    assert "键鼠输入自检：失败" in app.status_var.value
+    assert "last_error=5" in app.status_var.value
 
 
 def test_click_screen_point_uses_selected_click_mode():
@@ -425,6 +495,7 @@ def test_click_screen_point_uses_selected_click_mode():
             return self.value
 
     calls = []
+    message_calls = []
     app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
 
     def fake_click(point, double_click=False, hover_then_click=False):
@@ -432,14 +503,17 @@ def test_click_screen_point_uses_selected_click_mode():
         return True
 
     with patch.object(app_module, "click_screen_point", fake_click):
-        app.click_mode_var = FakeVar("single")
-        app._click_screen_point((100, 200))
-        app.click_mode_var = FakeVar("double")
-        app._click_screen_point((120, 240))
-        app.click_mode_var = FakeVar("hover_then_click")
-        app._click_screen_point((140, 260))
-        app.click_mode_var = FakeVar("hover_then_double_click")
-        app._click_screen_point((160, 280))
+        with patch.object(app_module, "click_screen_point_via_window_message", lambda point: message_calls.append(point) or True):
+            app.click_mode_var = FakeVar("single")
+            app._click_screen_point((100, 200))
+            app.click_mode_var = FakeVar("double")
+            app._click_screen_point((120, 240))
+            app.click_mode_var = FakeVar("hover_then_click")
+            app._click_screen_point((140, 260))
+            app.click_mode_var = FakeVar("hover_then_double_click")
+            app._click_screen_point((160, 280))
+            app.click_mode_var = FakeVar("window_message")
+            app._click_screen_point((180, 300))
 
     assert calls == [
         ((100, 200), False, False),
@@ -447,6 +521,7 @@ def test_click_screen_point_uses_selected_click_mode():
         ((140, 260), False, True),
         ((160, 280), True, True),
     ]
+    assert message_calls == [(180, 300)]
 
 
 def test_click_screen_point_logs_selected_click_mode(caplog):
@@ -469,7 +544,87 @@ def test_win32_input_adapter_exports_click_function():
     from wuziqi_detector.adapters import win32_input
 
     assert hasattr(win32_input, "click_screen_point")
+    assert hasattr(win32_input, "click_screen_point_via_window_message")
     assert hasattr(win32_input, "enable_windows_dpi_awareness")
+
+
+def test_click_screen_point_via_window_message_posts_client_click_messages():
+    events = []
+
+    class FakeUser32:
+        def WindowFromPoint(self, point):
+            events.append(("window_from_point", point.x, point.y))
+            return 321
+
+        def ScreenToClient(self, hwnd, point_ref):
+            events.append(("screen_to_client", hwnd, point_ref._obj.x, point_ref._obj.y))
+            point_ref._obj.x = 10
+            point_ref._obj.y = 20
+            return True
+
+        def PostMessageW(self, hwnd, message, wparam, lparam):
+            events.append(("post", hwnd, message, wparam, lparam))
+            return True
+
+        def GetWindowTextLengthW(self, _hwnd):
+            return 0
+
+        def GetClassNameW(self, _hwnd, _buffer, _max_count):
+            return 0
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert app_module.click_screen_point_via_window_message((100, 200))
+
+    assert events == [
+        ("window_from_point", 100, 200),
+        ("screen_to_client", 321, 100, 200),
+        ("post", 321, app_module.WM_MOUSEMOVE, 0, (20 << 16) | 10),
+        ("post", 321, app_module.WM_LBUTTONDOWN, app_module.MK_LBUTTON, (20 << 16) | 10),
+        ("sleep", 0.06),
+        ("post", 321, app_module.WM_LBUTTONUP, 0, (20 << 16) | 10),
+    ]
+
+
+def test_click_screen_point_via_window_message_logs_last_error_when_post_fails(caplog):
+    caplog.set_level(app_module.logging.INFO, logger=win32_input.__name__)
+
+    class FakeUser32:
+        def WindowFromPoint(self, _point):
+            return 321
+
+        def ScreenToClient(self, _hwnd, point_ref):
+            point_ref._obj.x = 10
+            point_ref._obj.y = 20
+            return True
+
+        def PostMessageW(self, _hwnd, _message, _wparam, _lparam):
+            return False
+
+        def GetWindowTextLengthW(self, _hwnd):
+            return 0
+
+        def GetClassNameW(self, _hwnd, _buffer, _max_count):
+            return 0
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.ctypes, "get_last_error", lambda: 5, create=True),
+    ):
+        assert not app_module.click_screen_point_via_window_message((100, 200))
+
+    assert "window-message click PostMessageW failed" in caplog.text
+    assert "last_error=5" in caplog.text
 
 
 def test_click_screen_point_hover_then_click_activates_target_and_uses_send_input():
@@ -511,14 +666,63 @@ def test_click_screen_point_hover_then_click_activates_target_and_uses_send_inpu
         assert app_module.click_screen_point((100, 200), hover_then_click=True)
 
     assert events == [
-        ("window_from_point", 100, 200),
-        ("foreground", 321),
         ("move", 100, 200),
         ("get_cursor", 100, 200),
         ("sleep", 0.45),
+        ("window_from_point", 100, 200),
+        ("foreground", 321),
         ("send_input", 1),
         ("sleep", 0.06),
         ("send_input", 1),
+    ]
+
+
+def test_click_screen_point_hover_then_click_activates_root_window_when_available():
+    events = []
+
+    class FakeUser32:
+        def WindowFromPoint(self, point):
+            events.append(("window_from_point", point.x, point.y))
+            return 321
+
+        def GetAncestor(self, hwnd, flag):
+            events.append(("ancestor", hwnd, flag))
+            return 999
+
+        def SetForegroundWindow(self, hwnd):
+            events.append(("foreground", hwnd))
+            return True
+
+        def SetCursorPos(self, x, y):
+            events.append(("move", x, y))
+
+        def GetCursorPos(self, point_ref):
+            point_ref._obj.x = 100
+            point_ref._obj.y = 200
+            events.append(("get_cursor", 100, 200))
+            return True
+
+        def SendInput(self, count, _inputs, _size):
+            events.append(("send_input", count))
+            return count
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert app_module.click_screen_point((100, 200), hover_then_click=True)
+
+    assert events[:6] == [
+        ("move", 100, 200),
+        ("get_cursor", 100, 200),
+        ("sleep", 0.45),
+        ("window_from_point", 100, 200),
+        ("ancestor", 321, 2),
+        ("foreground", 999),
     ]
 
 
@@ -577,16 +781,53 @@ def test_click_screen_point_hover_then_click_retries_with_absolute_move_when_cur
         assert app_module.click_screen_point((100, 200), hover_then_click=True)
 
     assert events == [
-        ("window_from_point", 100, 200),
-        ("foreground", 321),
         ("move", 100, 200),
         ("get_cursor", 70, 180),
         ("send_input", 1, 49153, 2561, 8197),
         ("get_cursor", 100, 200),
         ("sleep", 0.45),
+        ("window_from_point", 100, 200),
+        ("foreground", 321),
         ("send_input", 1, app_module.MOUSEEVENTF_LEFTDOWN, 0, 0),
         ("sleep", 0.06),
         ("send_input", 1, app_module.MOUSEEVENTF_LEFTUP, 0, 0),
+    ]
+
+
+def test_click_screen_point_clicks_when_cursor_lands_near_target():
+    events = []
+
+    class FakeUser32:
+        def SetCursorPos(self, x, y):
+            events.append(("move", x, y))
+            return False
+
+        def GetCursorPos(self, point_ref):
+            point_ref._obj.x = 110
+            point_ref._obj.y = 211
+            events.append(("get_cursor", 110, 211))
+            return True
+
+        def SendInput(self, count, inputs, _size):
+            events.append(("send_input", count, inputs._obj.mi.dwFlags))
+            return count
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert app_module.click_screen_point((100, 200))
+
+    assert events == [
+        ("move", 100, 200),
+        ("get_cursor", 110, 211),
+        ("send_input", 1, app_module.MOUSEEVENTF_LEFTDOWN),
+        ("sleep", 0.06),
+        ("send_input", 1, app_module.MOUSEEVENTF_LEFTUP),
     ]
 
 
@@ -643,8 +884,6 @@ def test_click_screen_point_uses_mouse_event_move_when_cursor_still_misses_after
         assert app_module.click_screen_point((100, 200), hover_then_click=True)
 
     assert events == [
-        ("window_from_point", 100, 200),
-        ("foreground", 321),
         ("move", 100, 200),
         ("get_cursor", 70, 180),
         ("send_input", 1, 49153, 2561, 8197),
@@ -652,6 +891,8 @@ def test_click_screen_point_uses_mouse_event_move_when_cursor_still_misses_after
         ("mouse", 49153, 2561, 8197),
         ("get_cursor", 100, 200),
         ("sleep", 0.45),
+        ("window_from_point", 100, 200),
+        ("foreground", 321),
         ("send_input", 1, app_module.MOUSEEVENTF_LEFTDOWN, 0, 0),
         ("sleep", 0.06),
         ("send_input", 1, app_module.MOUSEEVENTF_LEFTUP, 0, 0),
@@ -706,6 +947,122 @@ def test_click_screen_point_returns_false_when_all_move_attempts_miss():
         assert not app_module.click_screen_point((100, 200), hover_then_click=True)
 
     assert ("send_input", 1, app_module.MOUSEEVENTF_LEFTDOWN, 0, 0) not in events
+
+
+def test_click_screen_point_logs_last_error_when_cursor_move_fails(caplog):
+    caplog.set_level(app_module.logging.INFO, logger=win32_input.__name__)
+
+    class FakeUser32:
+        def SetCursorPos(self, _x, _y):
+            return False
+
+        def GetCursorPos(self, point_ref):
+            point_ref._obj.x = 70
+            point_ref._obj.y = 180
+            return True
+
+        def GetSystemMetrics(self, metric):
+            metrics = {
+                76: 0,
+                77: 0,
+                78: 2560,
+                79: 1600,
+            }
+            return metrics[metric]
+
+        def SendInput(self, _count, _inputs, _size):
+            return 0
+
+        def mouse_event(self, _flag, _dx, _dy, _data, _extra):
+            return None
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.ctypes, "get_last_error", lambda: 5, create=True),
+    ):
+        assert not app_module.click_screen_point((100, 200))
+
+    assert "SetCursorPos failed target=(100, 200) last_error=5" in caplog.text
+
+
+def test_click_screen_point_logs_last_error_when_absolute_move_send_input_fails(caplog):
+    caplog.set_level(app_module.logging.INFO, logger=win32_input.__name__)
+
+    class FakeUser32:
+        def SetCursorPos(self, _x, _y):
+            return True
+
+        def GetCursorPos(self, point_ref):
+            point_ref._obj.x = 70
+            point_ref._obj.y = 180
+            return True
+
+        def GetSystemMetrics(self, metric):
+            metrics = {
+                76: 0,
+                77: 0,
+                78: 2560,
+                79: 1600,
+            }
+            return metrics[metric]
+
+        def SendInput(self, _count, _inputs, _size):
+            return 0
+
+        def mouse_event(self, _flag, _dx, _dy, _data, _extra):
+            return None
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.ctypes, "get_last_error", lambda: 5, create=True),
+    ):
+        assert not app_module.click_screen_point((100, 200))
+
+    assert "absolute SendInput move returned 0 dx=2561 dy=8197 last_error=5" in caplog.text
+
+
+def test_click_screen_point_logs_last_error_when_button_send_input_fails(caplog):
+    caplog.set_level(app_module.logging.INFO, logger=win32_input.__name__)
+    events = []
+
+    class FakeUser32:
+        def SetCursorPos(self, x, y):
+            events.append(("move", x, y))
+            return True
+
+        def GetCursorPos(self, point_ref):
+            point_ref._obj.x = 100
+            point_ref._obj.y = 200
+            return True
+
+        def SendInput(self, count, inputs, _size):
+            events.append(("send_input", count, inputs._obj.mi.dwFlags))
+            return 0
+
+        def mouse_event(self, flag, _dx, _dy, _data, _extra):
+            events.append(("mouse", flag))
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.ctypes, "get_last_error", lambda: 5, create=True),
+        patch.object(win32_input.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert app_module.click_screen_point((100, 200))
+
+    assert "SendInput returned 0 flag=2 last_error=5" in caplog.text
+    assert "SendInput returned 0 flag=4 last_error=5" in caplog.text
 
 
 def test_click_screen_point_falls_back_to_mouse_event_when_send_input_is_unavailable():
@@ -1030,6 +1387,90 @@ def test_auto_play_skips_when_it_is_not_own_turn():
 
     assert clicks == []
     assert app.auto_play_pending_move is None
+
+
+def test_no_move_recommendation_does_not_restart_on_same_own_turn_board():
+    class FakeEnabledVar:
+        def get(self):
+            return False
+
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    class FakeStatus:
+        def __init__(self):
+            self.messages = []
+
+        def set(self, value):
+            self.messages.append(value)
+
+    class FakeKernel:
+        def __init__(self):
+            self.commands = []
+
+        def handle(self, command):
+            self.commands.append(command)
+
+    board = np.zeros((15, 15), dtype=np.uint8)
+    board[7, 7] = BLACK
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_enabled_var = FakeEnabledVar()
+    app.previous_board = board.copy()
+    app.move_history = [(7, 7, BLACK)]
+    app.board_tracker = BoardTracker(app.previous_board, app.move_history, stable_move_frames=1)
+    app.auto_played_request_id = None
+    app.auto_play_pending_move = None
+    app.auto_play_confirm_pending = False
+    app.auto_play_confirm_clicked = False
+    app.recommendation_in_progress = False
+    app.recommended_move = None
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.image_bgr = None
+    app.last_detection_result = None
+    app.last_state_detection_result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=board.copy(),
+    )
+    app.status_var = FakeStatus()
+    app.refresh_preview = lambda: None
+    app._ensure_application_kernel = lambda: FakeKernel()
+    started = []
+    app._start_recommendation = lambda next_board, own_color, note, move_history: started.append(
+        (next_board.copy(), own_color, note, list(move_history))
+    )
+
+    app._accept_finished_recommendation(
+        {
+            "request_id": 12,
+            "move": None,
+            "source": "计算失败",
+            "status": "error",
+            "urgent_moves": [],
+            "engine_move": None,
+            "candidates": [],
+            "analysis": None,
+            "elapsed_ms": 5200,
+            "error": "rapfi 没有返回落点",
+        }
+    )
+    app._update_recommendation(
+        BoardDetectionResult(
+            found=True,
+            horizontal_lines=[],
+            vertical_lines=[],
+            intersections=np.zeros((15, 15, 2), dtype=np.float32),
+            stones=board.copy(),
+        )
+    )
+
+    assert started == []
+    assert app.recommendation_note == "当前局面没有可用推荐，等待棋盘变化或手动重新思考"
 
 
 def test_auto_play_waits_for_own_move_confirmation_before_clicking_again():
@@ -3937,3 +4378,87 @@ def test_start_thinking_progress_uses_selected_mode_budget():
     assert app.thinking_progress_var.get() == 0
     assert "快速战斗" in app.thinking_status_var.get()
     assert "9.0s" in app.thinking_status_var.get()
+
+
+class _FailureStatus:
+    def __init__(self):
+        self.message = ""
+
+    def set(self, message):
+        self.message = message
+
+
+class _FailureColorVar:
+    def __init__(self, value):
+        self.value = value
+
+    def get(self):
+        return self.value
+
+
+def test_save_failure_game_writes_current_history(tmp_path):
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.move_history = _history_from_sequence("j9g9")
+    app.failure_games_path = tmp_path / "failure_games.jsonl"
+    app.own_color_var = _FailureColorVar("white")
+    app.status_var = _FailureStatus()
+    app.engine_analysis = EngineAnalysis(move=None, lines=[], candidates=[])
+    app.last_saved_failure_sequence = None
+
+    saved = app._save_current_failure_game(reason="manual", source="manual")
+
+    assert saved is True
+    assert "已保存失败棋谱" in app.status_var.message
+
+
+def test_save_failure_game_skips_duplicate_sequence(tmp_path):
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.move_history = _history_from_sequence("j9g9")
+    app.failure_games_path = tmp_path / "failure_games.jsonl"
+    app.own_color_var = _FailureColorVar("white")
+    app.status_var = _FailureStatus()
+    app.engine_analysis = EngineAnalysis(move=None, lines=[], candidates=[])
+    app.last_saved_failure_sequence = None
+
+    assert app._save_current_failure_game(reason="manual", source="manual") is True
+    assert app._save_current_failure_game(reason="manual", source="manual") is False
+
+
+def test_accept_finished_recommendation_auto_saves_forced_loss(tmp_path):
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.failure_games_path = tmp_path / "failure_games.jsonl"
+    app.move_history = _history_from_sequence("j9g9")
+    app.own_color_var = _FailureColorVar("white")
+    app.status_var = _FailureStatus()
+    app.last_saved_failure_sequence = None
+    app._ensure_application_kernel = lambda: type(
+        "Kernel",
+        (),
+        {"handle": lambda self, command: None},
+    )()
+    app._maybe_auto_play_recommendation = lambda result: None
+    app.refresh_preview = lambda: None
+    app.image_bgr = None
+    app.last_detection_result = None
+    app.no_move_recommendation_board_signature = None
+
+    result = {
+        "request_id": 1,
+        "move": None,
+        "source": "engine",
+        "status": "forced_loss",
+        "urgent_moves": [],
+        "engine_move": None,
+        "candidates": [],
+        "analysis": EngineAnalysis(
+            move=None,
+            lines=[EngineLine(depth="1", eval_text="-M5", pv=[])],
+            candidates=[],
+        ),
+        "error": None,
+        "elapsed_ms": 100,
+    }
+
+    app._accept_finished_recommendation(result)
+
+    assert app.failure_games_path.exists()
