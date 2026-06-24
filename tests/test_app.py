@@ -2949,7 +2949,7 @@ def test_detect_loaded_image_observes_but_does_not_update_board_while_thinking(m
         intersections=intersections,
         stones=np.zeros((15, 15), dtype=np.uint8),
     )
-    monkeypatch.setattr(app_module, "detect_board", lambda image: observed)
+    monkeypatch.setattr(app_module, "detect_board", lambda image, **_kwargs: observed)
     updates = []
     app._update_recommendation = lambda result: updates.append(result)
 

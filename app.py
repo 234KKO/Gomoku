@@ -729,13 +729,14 @@ class WuziqiDetectorApp(tk.Tk):
         if vision_engine is not None:
             return self._observation_to_detection_result(vision_engine.observe(image))
 
+        profile = self.__dict__.get("current_board_profile") or get_board_profile(DEFAULT_BOARD_PROFILE_NAME)
         if self.__dict__.get("locked_board_detection") is not None:
-            result = sample_board_state(image, self.locked_board_detection, profile=self.current_board_profile)
+            result = sample_board_state(image, self.locked_board_detection, profile=profile)
             if result.found:
                 return result
             logger.info("locked board sampling failed; falling back to full detection")
 
-        result = detect_board(image, profile=self.current_board_profile)
+        result = detect_board(image, profile=profile)
         if result.found:
             self.locked_board_detection = result
         return result
