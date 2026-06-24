@@ -9,6 +9,7 @@ from wuziqi_detector.detector import (
     draw_detection,
     sample_board_state,
 )
+from wuziqi_detector.vision.profile import get_board_profile
 
 
 def make_synthetic_board(size=720, margin=70, grid=15):
@@ -256,6 +257,39 @@ def test_returns_not_found_when_image_has_no_grid():
 
     assert result.found is False
     assert result.intersections.size == 0
+
+
+def test_profile_specific_detection_keeps_wechat_counts_and_improves_qq_white_stones():
+    wechat1 = cv2.imread(r"img/image copy.png")
+    wechat2 = cv2.imread(r"img/image copy 2.png")
+    qq = cv2.imread(r"img/image copy 5.png")
+    assert wechat1 is not None
+    assert wechat2 is not None
+    assert qq is not None
+
+    wechat1_result = detect_board(wechat1, profile=get_board_profile("wechat_small_program_1"))
+    wechat2_result = detect_board(wechat2, profile=get_board_profile("wechat_small_program_2"))
+    qq_result = detect_board(qq, profile=get_board_profile("qq_platform"))
+
+    assert int(np.count_nonzero(wechat1_result.stones == 1)) == 2
+    assert int(np.count_nonzero(wechat1_result.stones == 2)) == 2
+    assert int(np.count_nonzero(wechat2_result.stones == 1)) == 1
+    assert int(np.count_nonzero(wechat2_result.stones == 2)) == 1
+    assert int(np.count_nonzero(qq_result.stones == 2)) >= 3
+
+
+def test_qq_detection_keeps_shadowed_white_stones_in_platform_view():
+    screenshot = cv2.imread(r"img/image copy 9.png")
+    assert screenshot is not None
+    board_crop = screenshot[:, : screenshot.shape[1] // 2]
+
+    result = detect_board(board_crop, profile=get_board_profile("qq_platform"))
+
+    assert result.found is True
+    assert int(np.count_nonzero(result.stones == 1)) == 9
+    assert int(np.count_nonzero(result.stones == 2)) >= 5
+    assert result.stones[8, 5] == 2
+    assert result.stones[8, 6] == 2
 
 
 def test_select_regular_grid_rejects_clustered_false_positive_lines():

@@ -71,10 +71,10 @@ class BoardTracker:
         confidence: np.ndarray | None = None,
         skip_stability: bool = False,
     ) -> BoardTrackerUpdate:
-        board = self._merge_unknown(observed_board)
-        change = classify_board_change(self.committed_board, board, own_color, recommended_move)
+        raw_board = self._merge_unknown(observed_board)
+        raw_change = classify_board_change(self.committed_board, raw_board, own_color, recommended_move)
         was_occluded = self.state == OCCLUDED
-        possible_new_game = self._possible_new_game_signature(board, change)
+        possible_new_game = self._possible_new_game_signature(raw_board, raw_change)
         if possible_new_game is not None:
             self._clear_pending_move_confirmation()
             self.new_game_frames = (
@@ -87,24 +87,24 @@ class BoardTracker:
                 self.recovery_frames = 0
                 return BoardTrackerUpdate(
                     accepted=False,
-                    board=self._fallback_board(board),
-                    change=change,
+                    board=self._fallback_board(raw_board),
+                    change=raw_change,
                     state=self.state,
                     reason="possible_new_game",
                 )
 
-            initial_change = classify_board_change(None, board, own_color, recommended_move)
+            initial_change = classify_board_change(None, raw_board, own_color, recommended_move)
             self.obstructed_frames = 0
             self.state = TRACKING_OK
             self.recovery_signature = None
             self.recovery_frames = 0
             self.new_game_signature = None
             self.new_game_frames = 0
-            self.move_history = update_move_history([], initial_change, board)
-            self.committed_board = board.copy()
+            self.move_history = update_move_history([], initial_change, raw_board)
+            self.committed_board = raw_board.copy()
             return BoardTrackerUpdate(
                 accepted=True,
-                board=board.copy(),
+                board=raw_board.copy(),
                 change=initial_change,
                 state=self.state,
                 reason="new_game",
@@ -112,6 +112,86 @@ class BoardTracker:
 
         self.new_game_signature = None
         self.new_game_frames = 0
+
+        raw_large_recovery_candidate = (
+            was_occluded
+            and self.obstructed_frames >= self.relock_after_obstructed
+            and self._is_large_additive_recovery_candidate(raw_board, raw_change)
+        )
+        raw_mixed_recovery_candidate = (
+            was_occluded
+            and self.obstructed_frames >= self.relock_after_obstructed
+            and self._is_mixed_resync_recovery_candidate(raw_board, raw_change)
+        )
+        if raw_large_recovery_candidate or raw_mixed_recovery_candidate:
+            board = raw_board
+            change = raw_change
+            preserved_committed_stones = False
+            large_recovery_candidate = raw_large_recovery_candidate
+            mixed_recovery_candidate = raw_mixed_recovery_candidate
+        else:
+            board, preserved_committed_stones = self._preserve_committed_stones(raw_board)
+            change = classify_board_change(self.committed_board, board, own_color, recommended_move)
+            large_recovery_candidate = (
+                was_occluded
+                and self.obstructed_frames >= self.relock_after_obstructed
+                and self._is_large_additive_recovery_candidate(board, change)
+            )
+            mixed_recovery_candidate = (
+                was_occluded
+                and self.obstructed_frames >= self.relock_after_obstructed
+                and self._is_mixed_resync_recovery_candidate(board, change)
+            )
+
+        sticky_multi_recovery_candidate = (
+            preserved_committed_stones
+            and was_occluded
+            and self.obstructed_frames >= self.relock_after_obstructed
+            and self.is_legal_catchup_change(change)
+        )
+        low_confidence, confidence_reason = self._confidence_rejection_reason(raw_change, confidence)
+        if low_confidence:
+            self._clear_pending_move_confirmation()
+            self.obstructed_frames += 1
+            self.state = OCCLUDED
+            self.recovery_signature = None
+            self.recovery_frames = 0
+            fallback_board = self._fallback_board(board)
+            return BoardTrackerUpdate(
+                accepted=False,
+                board=fallback_board,
+                change=raw_change,
+                state=self.state,
+                reason=confidence_reason,
+                relock_requested=self.obstructed_frames >= self.relock_after_obstructed,
+            )
+
+        if preserved_committed_stones and len(change.diff.added) > 1 and not sticky_multi_recovery_candidate:
+            self._clear_pending_move_confirmation()
+            self.obstructed_frames += 1
+            self.state = OCCLUDED
+            self.recovery_signature = None
+            self.recovery_frames = 0
+            reason = "mixed_add_remove" if raw_change.diff.added and raw_change.diff.removed else "preserved_committed_stones_many_added"
+            return BoardTrackerUpdate(
+                accepted=False,
+                board=self._fallback_board(raw_board),
+                change=raw_change,
+                state=self.state,
+                reason=reason,
+                relock_requested=self.obstructed_frames >= self.relock_after_obstructed,
+            )
+
+        if preserved_committed_stones and change.kind == "no_change":
+            self._clear_pending_move_confirmation()
+            return BoardTrackerUpdate(
+                accepted=False,
+                board=self._fallback_board(board),
+                change=change,
+                state=self.state,
+                reason="preserved_committed_stones",
+            )
+
         low_confidence, confidence_reason = self._confidence_rejection_reason(change, confidence)
         if low_confidence:
             self._clear_pending_move_confirmation()
@@ -151,7 +231,7 @@ class BoardTracker:
             )
 
         obstructed, reason = self._obstruction_reason(change)
-        if obstructed:
+        if obstructed and not (large_recovery_candidate or mixed_recovery_candidate):
             self._clear_pending_move_confirmation()
             self.obstructed_frames += 1
             self.state = OCCLUDED
@@ -167,10 +247,11 @@ class BoardTracker:
                 relock_requested=self.obstructed_frames >= self.relock_after_obstructed,
             )
 
+        accepted_reason = "preserved_committed_stones" if preserved_committed_stones else ""
         if (
-            self.state == OCCLUDED
+            (self.state == OCCLUDED or large_recovery_candidate or mixed_recovery_candidate)
             and self.committed_board is not None
-            and self._recovery_requires_confirmation(change)
+            and (self._recovery_requires_confirmation(change) or sticky_multi_recovery_candidate)
             and not self._is_pending_move_confirmation(change, pending_move, own_color)
         ):
             signature = self._recovery_signature(change)
@@ -178,6 +259,7 @@ class BoardTracker:
                 self.recovery_frames = self.recovery_frames + 1 if self.recovery_signature == signature else 1
                 self.recovery_signature = signature
                 if self.recovery_frames < 2:
+                    self.state = OCCLUDED
                     return BoardTrackerUpdate(
                         accepted=False,
                         board=self._fallback_board(board),
@@ -185,6 +267,7 @@ class BoardTracker:
                         state=OCCLUDED,
                         reason="recovering_after_obstruction",
                     )
+                accepted_reason = "recovered_after_obstruction"
             else:
                 self.recovery_signature = None
                 self.recovery_frames = 0
@@ -227,6 +310,7 @@ class BoardTracker:
             board=board.copy(),
             change=change,
             state=self.state,
+            reason=accepted_reason,
         )
 
     def _possible_new_game_signature(self, board: np.ndarray, change: BoardChange):
@@ -260,6 +344,19 @@ class BoardTracker:
             board[unknown_mask] = 0
         return board
 
+    def _preserve_committed_stones(self, observed_board: np.ndarray) -> tuple[np.ndarray, bool]:
+        board = observed_board.copy()
+        if self.committed_board is None or self.committed_board.shape != board.shape:
+            return board, False
+
+        committed_mask = self.committed_board != EMPTY
+        changed_committed_mask = committed_mask & (board != self.committed_board)
+        if not np.any(changed_committed_mask):
+            return board, False
+
+        board[changed_committed_mask] = self.committed_board[changed_committed_mask]
+        return board, True
+
     def _fallback_board(self, observed_board: np.ndarray) -> np.ndarray:
         if self.committed_board is not None:
             return self.committed_board.copy()
@@ -277,6 +374,8 @@ class BoardTracker:
                 return True, "mixed_add_remove"
             if len(change.diff.removed) > 2:
                 return True, "too_many_removed"
+            if change.diff.removed:
+                return True, "missing_committed_stone"
             return False, ""
         if len(change.diff.added) == 1 and not change.diff.removed:
             row, col, stone = change.diff.added[0]
@@ -428,6 +527,40 @@ class BoardTracker:
     def is_legal_catchup_change(self, change: BoardChange) -> bool:
         return self._is_legal_multi_move_catchup(change)
 
+    def _is_large_additive_recovery_candidate(self, board: np.ndarray, change: BoardChange) -> bool:
+        if self.committed_board is None:
+            return False
+        if change.kind != "board_changed_many":
+            return False
+        if change.diff.removed:
+            return False
+        added = change.diff.added
+        if len(added) <= MAX_LEGAL_CATCHUP_MOVES:
+            return False
+        if not self._has_plausible_opening_counts(board):
+            return False
+        if not self._added_colors_match_turn_order(added):
+            return False
+        return self._added_stones_are_near_game(added)
+
+    def _is_mixed_resync_recovery_candidate(self, board: np.ndarray, change: BoardChange) -> bool:
+        if self.committed_board is None:
+            return False
+        if change.kind != "undo_detected":
+            return False
+        if not change.diff.added or not change.diff.removed:
+            return False
+        if not self._has_plausible_opening_counts(board):
+            return False
+        known_count = int(np.count_nonzero(board == BLACK) + np.count_nonzero(board == WHITE))
+        if known_count > (board.size * 2) // 3:
+            return False
+        if not self._added_stones_are_near_game(change.diff.added):
+            return False
+        if not self._removed_stones_are_near_game(change.diff.removed):
+            return False
+        return True
+
     def _added_colors_match_turn_order(self, added: list[tuple[int, int, int]]) -> bool:
         expected = self._expected_next_color()
         if expected is None:
@@ -453,6 +586,12 @@ class BoardTracker:
 
         all_points = anchors + added_points
         return all(self._is_near_any(point, [other for other in all_points if other != point]) for point in added_points)
+
+    def _removed_stones_are_near_game(self, removed: list[tuple[int, int, int]]) -> bool:
+        anchors = [(int(row), int(col)) for row, col in np.argwhere(self.committed_board != 0)]
+        if not anchors:
+            return False
+        return all(self._is_near_any((row, col), anchors) for row, col, _stone in removed)
 
     def _is_near_any(self, point: tuple[int, int], anchors: list[tuple[int, int]]) -> bool:
         if not anchors:

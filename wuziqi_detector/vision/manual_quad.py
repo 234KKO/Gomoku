@@ -3,6 +3,8 @@ from pathlib import Path
 
 import numpy as np
 
+from .profile import BoardProfile
+
 
 def order_board_quad(quad: np.ndarray) -> np.ndarray:
     points = np.asarray(quad, dtype=np.float32)
@@ -30,6 +32,10 @@ def save_board_quad(path: str | Path, quad: np.ndarray) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"quad": order_board_quad(quad).tolist()}
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+def save_board_quad_for_profile(profile: BoardProfile, quad: np.ndarray) -> None:
+    save_board_quad(profile.board_quad_path, quad)
 
 
 def load_board_quad(path: str | Path) -> np.ndarray:

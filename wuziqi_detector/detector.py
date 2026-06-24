@@ -4,6 +4,8 @@ import logging
 import cv2
 import numpy as np
 
+from wuziqi_detector.vision.profile import BoardProfile, DEFAULT_BOARD_PROFILE_NAME, get_board_profile
+
 logger = logging.getLogger(__name__)
 
 UNKNOWN_STONE = 3
@@ -162,23 +164,40 @@ def _estimate_grid_step(horizontal_lines: list[float], vertical_lines: list[floa
     return float(np.median(spacings))
 
 
-def _classify_stone(gray_roi: np.ndarray, circle_mask: np.ndarray) -> int:
+def _classify_stone(gray_roi: np.ndarray, circle_mask: np.ndarray, profile: BoardProfile) -> int:
     pixels = gray_roi[circle_mask > 0]
     if pixels.size == 0:
         return 0
 
     dark_ratio = float(np.mean(pixels < 85))
     bright_ratio = float(np.mean(pixels > 225))
+    highlight_ratio = float(np.mean(pixels > 200))
+    strong_highlight_ratio = float(np.mean(pixels > 210))
+    highlight_peak = float(np.percentile(pixels, 85))
     mean_value = float(np.mean(pixels))
 
-    if dark_ratio > 0.42 and mean_value < 125:
+    if dark_ratio > profile.black_dark_ratio_threshold and mean_value < profile.black_mean_threshold:
         return 1
-    if bright_ratio > 0.55 and dark_ratio < 0.20 and mean_value > 215:
+    if (
+        bright_ratio > profile.white_bright_ratio_threshold
+        and dark_ratio < 0.20
+        and mean_value > profile.white_mean_threshold
+    ):
+        return 2
+    if (
+        profile.name == "qq_platform"
+        and dark_ratio < 0.08
+        and bright_ratio > 0.22
+        and highlight_ratio > 0.40
+        and strong_highlight_ratio > 0.34
+        and highlight_peak > 232.0
+        and mean_value > 175.0
+    ):
         return 2
     return 0
 
 
-def _has_colored_obstruction(bgr_roi: np.ndarray, circle_mask: np.ndarray) -> bool:
+def _has_colored_obstruction(bgr_roi: np.ndarray, circle_mask: np.ndarray, profile: BoardProfile) -> bool:
     mask_bool = circle_mask > 0
     pixels = bgr_roi[mask_bool]
     if pixels.size == 0:
@@ -189,7 +208,7 @@ def _has_colored_obstruction(bgr_roi: np.ndarray, circle_mask: np.ndarray) -> bo
     saturation = hsv_roi[:, :, 1]
     value = hsv_roi[:, :, 2]
 
-    vivid = (saturation > 130) & (value > 70) & (value < 245)
+    vivid = (saturation > profile.obstruction_saturation) & (value > 70) & (value < 245)
     board_or_grid_hue = (hue >= 85) & (hue <= 115)
     obstruction = vivid & ~board_or_grid_hue & mask_bool
     if float(np.mean(obstruction[mask_bool])) <= 0.18:
@@ -206,13 +225,19 @@ def _has_colored_obstruction(bgr_roi: np.ndarray, circle_mask: np.ndarray) -> bo
     return True
 
 
-def _detect_stones(image: np.ndarray, intersections: np.ndarray, horizontal_lines: list[float], vertical_lines: list[float]) -> np.ndarray:
+def _detect_stones(
+    image: np.ndarray,
+    intersections: np.ndarray,
+    horizontal_lines: list[float],
+    vertical_lines: list[float],
+    profile: BoardProfile,
+) -> np.ndarray:
     grid_size = intersections.shape[0]
     stones = np.zeros((grid_size, grid_size), dtype=np.uint8)
     gray = cv2.cvtColor(image, cv2.COLOR_BGR2GRAY) if image.ndim == 3 else image
     color_image = image if image.ndim == 3 else None
     step = _estimate_grid_step(horizontal_lines, vertical_lines)
-    radius = max(6, int(round(step * 0.34)))
+    radius = max(6, int(round(step * profile.patch_radius_ratio)))
     height, width = gray.shape[:2]
 
     for row in range(grid_size):
@@ -230,10 +255,10 @@ def _detect_stones(image: np.ndarray, intersections: np.ndarray, horizontal_line
             roi = gray[top:bottom, left:right]
             mask = np.zeros(roi.shape, dtype=np.uint8)
             cv2.circle(mask, (center_x - left, center_y - top), radius, 255, -1, cv2.LINE_AA)
-            stone = _classify_stone(roi, mask)
+            stone = _classify_stone(roi, mask, profile)
             if stone == 0 and color_image is not None:
                 color_roi = color_image[top:bottom, left:right]
-                if _has_colored_obstruction(color_roi, mask):
+                if _has_colored_obstruction(color_roi, mask, profile):
                     stone = UNKNOWN_STONE
             stones[row, col] = stone
 
@@ -298,7 +323,13 @@ def _detect_by_hough(gray: np.ndarray, grid_size: int) -> tuple[list[float], lis
     return horizontal_lines, vertical_lines, edges
 
 
-def detect_board(image: np.ndarray, grid_size: int = 15) -> BoardDetectionResult:
+def detect_board(
+    image: np.ndarray,
+    grid_size: int | None = None,
+    profile: BoardProfile | None = None,
+) -> BoardDetectionResult:
+    profile = profile or get_board_profile(DEFAULT_BOARD_PROFILE_NAME)
+    grid_size = profile.grid_size if grid_size is None else int(grid_size)
     if image is None or image.size == 0:
         logger.debug("detect_board empty image")
         return BoardDetectionResult(False, [], [], np.empty((0, 0, 2), dtype=np.float32), method="empty")
@@ -332,7 +363,7 @@ def detect_board(image: np.ndarray, grid_size: int = 15) -> BoardDetectionResult
         )
 
     intersections = _intersections(horizontal_lines, vertical_lines)
-    stones = _detect_stones(image, intersections, horizontal_lines, vertical_lines)
+    stones = _detect_stones(image, intersections, horizontal_lines, vertical_lines, profile)
     return BoardDetectionResult(
         True,
         horizontal_lines,
@@ -344,7 +375,12 @@ def detect_board(image: np.ndarray, grid_size: int = 15) -> BoardDetectionResult
     )
 
 
-def sample_board_state(image: np.ndarray, locked_result: BoardDetectionResult) -> BoardDetectionResult:
+def sample_board_state(
+    image: np.ndarray,
+    locked_result: BoardDetectionResult,
+    profile: BoardProfile | None = None,
+) -> BoardDetectionResult:
+    profile = profile or get_board_profile(DEFAULT_BOARD_PROFILE_NAME)
     if image is None or image.size == 0:
         logger.debug("sample_board_state empty image")
         return BoardDetectionResult(False, [], [], np.empty((0, 0, 2), dtype=np.float32), method="sampled_empty")
@@ -382,6 +418,7 @@ def sample_board_state(image: np.ndarray, locked_result: BoardDetectionResult) -
         locked_result.intersections,
         locked_result.horizontal_lines,
         locked_result.vertical_lines,
+        profile,
     )
     confidence = np.ones(stones.shape, dtype=np.float32)
     unknown_mask = stones == UNKNOWN_STONE

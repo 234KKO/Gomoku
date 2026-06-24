@@ -9,12 +9,13 @@ from typing import Callable, Iterable, Sequence
 import cv2
 import numpy as np
 
-from .engine import DEFAULT_BOARD_QUAD_PATH, DEFAULT_ONNX_MODEL_PATH
+from .engine import DEFAULT_ONNX_MODEL_PATH
 from .manual_quad import load_board_quad
 from .metadata import VisionModelMetadata
 from .normalizer import BoardNormalizer
 from .observation import UNKNOWN_STONE
 from .recognizer import PatchGridExtractor
+from .profile import DEFAULT_BOARD_PROFILE_NAME, get_board_profile
 
 
 CLASS_NAMES = ("empty", "black", "white", "unknown")
@@ -242,7 +243,8 @@ def collect_default_training_images(root_dir: str | Path = "data/vision/smoke") 
 
 def run_minimal_training(
     image_paths: Iterable[str | Path] | None = None,
-    quad_path: str | Path = DEFAULT_BOARD_QUAD_PATH,
+    quad_path: str | Path | None = None,
+    profile_name: str = DEFAULT_BOARD_PROFILE_NAME,
     output_dir: str | Path = "models/vision",
     patch_size: int = 48,
     epochs: int = 3,
@@ -252,9 +254,10 @@ def run_minimal_training(
     if not images:
         raise ValueError("no training images found")
 
+    profile = get_board_profile(profile_name)
     dataset = build_weak_patch_dataset(
         image_paths=images,
-        quad_path=quad_path,
+        quad_path=quad_path or profile.board_quad_path,
         patch_size=patch_size,
         include_unknown=True,
     )
@@ -281,7 +284,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         default="data/vision/smoke",
         help="Directory to scan recursively when no --image is provided.",
     )
-    parser.add_argument("--quad", default=str(DEFAULT_BOARD_QUAD_PATH), help="board_quad.json path.")
+    parser.add_argument("--profile", default=DEFAULT_BOARD_PROFILE_NAME, help="Board profile name.")
+    parser.add_argument("--quad", default=None, help="Override board_quad.json path.")
     parser.add_argument("--output-dir", default="models/vision", help="Directory for the ONNX model and metadata.")
     parser.add_argument("--patch-size", type=int, default=48, help="Patch size used for training and export.")
     parser.add_argument("--epochs", type=int, default=3, help="Training epochs.")
@@ -292,6 +296,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     summary = run_minimal_training(
         image_paths=image_paths,
         quad_path=args.quad,
+        profile_name=args.profile,
         output_dir=args.output_dir,
         patch_size=args.patch_size,
         epochs=args.epochs,

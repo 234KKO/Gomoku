@@ -75,8 +75,9 @@ from wuziqi_detector.services.sync.board_sync import (
 from wuziqi_detector.ui.overlays import BoardQuadCalibrationOverlay, ScreenSelectionOverlay
 from wuziqi_detector.ui.settings_dialog import open_settings_dialog
 from wuziqi_detector.ui.view_model import format_analysis_summary, format_move_sequence
-from wuziqi_detector.vision import VisionEngine
-from wuziqi_detector.vision.manual_quad import save_board_quad
+from wuziqi_detector.vision.engine import VisionEngine
+from wuziqi_detector.vision.manual_quad import save_board_quad_for_profile
+from wuziqi_detector.vision.profile import DEFAULT_BOARD_PROFILE_NAME, get_board_profile, list_board_profiles
 
 logger = logging.getLogger(__name__)
 
@@ -176,7 +177,6 @@ VISION_LOW_CONFIDENCE_THRESHOLD = 0.55
 # ==========================
 
 BOOK_DIR = Path(__file__).resolve().parent / "data" / "books"
-BOARD_QUAD_PATH = Path(__file__).resolve().parent / "data" / "vision" / "board_quad.json"
 MAIN_BOOK_PATH = BOOK_DIR / "main_book.jsonl"
 COUNTER_BOOK_PATH = BOOK_DIR / "counter_book.jsonl"
 WHITE_OFFBEAT_BOOK_PATH = BOOK_DIR / "white_offbeat_book.jsonl"
@@ -234,7 +234,16 @@ def screen_point_for_board_move(result, move, capture_scaled_rect):
 
     left, top, _right, _bottom = capture_scaled_rect
     x, y = result.intersections[row, col]
-    return int(round(left + float(x))), int(round(top + float(y)))
+    point = int(round(left + float(x))), int(round(top + float(y)))
+    logger.info(
+        "auto click coordinate move=%s local_intersection=(%.2f, %.2f) capture_scaled_rect=%s screen_point=%s",
+        move,
+        float(x),
+        float(y),
+        capture_scaled_rect,
+        point,
+    )
+    return point
 
 
 def screen_point_for_confirm_button(detection, capture_scaled_rect):
@@ -383,8 +392,10 @@ class WuziqiDetectorApp(tk.Tk):
         self.last_detection_result = None
         self.last_state_detection_result = None
         self.locked_board_detection = None
+        self.board_profile_var = tk.StringVar(value=DEFAULT_BOARD_PROFILE_NAME)
+        self.current_board_profile = get_board_profile(DEFAULT_BOARD_PROFILE_NAME)
         self.board_tracker = BoardTracker(stable_move_frames=STABLE_BOARD_MOVE_FRAMES)
-        self.vision_engine = VisionEngine()
+        self.vision_engine = VisionEngine(profile=self.current_board_profile)
         self.preview_ref = None
         self.last_selection_screen_size = None
         self.tracked_region_rect = None
@@ -499,7 +510,17 @@ class WuziqiDetectorApp(tk.Tk):
         self.engine_button.grid(row=5, column=0, sticky="ew", pady=4)
         self.rethink_button = ttk.Button(sidebar, text="重新思考", command=self._on_rethink_clicked)
         self.rethink_button.grid(row=6, column=0, sticky="ew", pady=4)
-        ttk.Label(sidebar, text="我方颜色").grid(row=7, column=0, sticky="w", pady=(12, 2))
+        ttk.Label(sidebar, text="棋盘平台").grid(row=7, column=0, sticky="w", pady=(12, 2))
+        self.board_profile_box = ttk.Combobox(
+            sidebar,
+            textvariable=self.board_profile_var,
+            values=list_board_profiles() or [DEFAULT_BOARD_PROFILE_NAME],
+            state="readonly",
+            width=24,
+        )
+        self.board_profile_box.grid(row=8, column=0, sticky="ew", pady=4)
+        self.board_profile_box.bind("<<ComboboxSelected>>", lambda _event: self._on_board_profile_changed())
+        ttk.Label(sidebar, text="我方颜色").grid(row=9, column=0, sticky="w", pady=(12, 2))
         self.color_box = ttk.Combobox(
             sidebar,
             textvariable=self.own_color_var,
@@ -507,11 +528,11 @@ class WuziqiDetectorApp(tk.Tk):
             state="readonly",
             width=12,
         )
-        self.color_box.grid(row=8, column=0, sticky="ew", pady=4)
+        self.color_box.grid(row=10, column=0, sticky="ew", pady=4)
         self.color_box.bind("<<ComboboxSelected>>", lambda _event: self.on_color_changed())
 
         thinking_frame = ttk.LabelFrame(sidebar, text="思考状态", padding=(10, 8))
-        thinking_frame.grid(row=9, column=0, sticky="ew", pady=(10, 4))
+        thinking_frame.grid(row=11, column=0, sticky="ew", pady=(10, 4))
         thinking_frame.columnconfigure(0, weight=1)
 
         self.thinking_progress = ttk.Progressbar(
@@ -528,9 +549,9 @@ class WuziqiDetectorApp(tk.Tk):
         )
 
         self.settings_button = ttk.Button(sidebar, text="设置", command=self._open_settings_dialog)
-        self.settings_button.grid(row=10, column=0, sticky="ew", pady=(8, 4))
+        self.settings_button.grid(row=12, column=0, sticky="ew", pady=(8, 4))
 
-        ttk.Separator(sidebar).grid(row=12, column=0, sticky="ew", pady=14)
+        ttk.Separator(sidebar).grid(row=13, column=0, sticky="ew", pady=14)
 
         notes = (
             "算法流程：\n"
@@ -540,10 +561,10 @@ class WuziqiDetectorApp(tk.Tk):
             "4. 横纵线聚类成 15x15\n"
             "5. 计算交点并绘制结果"
         )
-        ttk.Label(sidebar, text=notes, justify="left", wraplength=220).grid(row=13, column=0, sticky="w")
+        ttk.Label(sidebar, text=notes, justify="left", wraplength=220).grid(row=14, column=0, sticky="w")
 
-        ttk.Separator(sidebar).grid(row=14, column=0, sticky="ew", pady=14)
-        ttk.Label(sidebar, textvariable=self.status_var, justify="left", wraplength=230).grid(row=15, column=0, sticky="w")
+        ttk.Separator(sidebar).grid(row=15, column=0, sticky="ew", pady=14)
+        ttk.Label(sidebar, textvariable=self.status_var, justify="left", wraplength=230).grid(row=16, column=0, sticky="w")
 
         preview_frame = ttk.Frame(self, padding=(0, 18, 18, 18))
         preview_frame.grid(row=0, column=1, sticky="nsew")
@@ -669,15 +690,30 @@ class WuziqiDetectorApp(tk.Tk):
             return self._observation_to_detection_result(vision_engine.observe(image))
 
         if self.__dict__.get("locked_board_detection") is not None:
-            result = sample_board_state(image, self.locked_board_detection)
+            result = sample_board_state(image, self.locked_board_detection, profile=self.current_board_profile)
             if result.found:
                 return result
             logger.info("locked board sampling failed; falling back to full detection")
 
-        result = detect_board(image)
+        result = detect_board(image, profile=self.current_board_profile)
         if result.found:
             self.locked_board_detection = result
         return result
+
+    def _on_board_profile_changed(self):
+        profile_name = self.board_profile_var.get() or DEFAULT_BOARD_PROFILE_NAME
+        self.current_board_profile = get_board_profile(profile_name)
+        self.vision_engine = self._create_vision_engine(self.current_board_profile)
+        self.locked_board_detection = None
+        self.last_detection_result = None
+        self.last_state_detection_result = None
+        self.status_var.set(f"已切换棋盘平台：{self.current_board_profile.display_name}")
+
+    def _create_vision_engine(self, profile):
+        try:
+            return VisionEngine(profile=profile)
+        except TypeError:
+            return VisionEngine()
 
     def _observation_to_detection_result(self, observation):
         confidence = getattr(observation, "confidence", None)
@@ -850,13 +886,18 @@ class WuziqiDetectorApp(tk.Tk):
             left, top, _right, _bottom = scaled_rect
             quad = quad - np.array([left, top], dtype=np.float32)
 
-        save_board_quad(BOARD_QUAD_PATH, quad)
-        self.vision_engine = VisionEngine()
+        save_board_quad_for_profile(self.current_board_profile, quad)
+        self.vision_engine = self._create_vision_engine(self.current_board_profile)
         self.locked_board_detection = None
         self.last_detection_result = None
         self.last_state_detection_result = None
-        logger.info("board quad calibration saved path=%s quad=%s", BOARD_QUAD_PATH, quad.tolist())
-        self.status_var.set(f"已保存棋盘四角标定：{BOARD_QUAD_PATH}")
+        logger.info(
+            "board quad calibration saved profile=%s path=%s quad=%s",
+            self.current_board_profile.name,
+            self.current_board_profile.board_quad_path,
+            quad.tolist(),
+        )
+        self.status_var.set(f"已保存棋盘四角标定：{self.current_board_profile.board_quad_path}")
         if self.__dict__.get("tracked_region_rect") is not None:
             self.start_continuous_detection()
 
@@ -1369,7 +1410,8 @@ class WuziqiDetectorApp(tk.Tk):
             relock_after_obstructed=tracker.relock_after_obstructed,
             stable_move_frames=1,
         )
-        return preview_tracker.observe(
+        self._copy_board_tracker_runtime_state(tracker, preview_tracker)
+        tracker_update = preview_tracker.observe(
             result.stones,
             own_color,
             self.recommended_move,
@@ -1377,6 +1419,19 @@ class WuziqiDetectorApp(tk.Tk):
             confidence=getattr(result, "confidence", None),
             skip_stability=True,
         )
+        if not tracker_update.accepted:
+            self._copy_board_tracker_runtime_state(preview_tracker, tracker)
+        return tracker_update
+
+    def _copy_board_tracker_runtime_state(self, source, target):
+        target.obstructed_frames = source.obstructed_frames
+        target.state = source.state
+        target.recovery_signature = source.recovery_signature
+        target.recovery_frames = source.recovery_frames
+        target.new_game_signature = source.new_game_signature
+        target.new_game_frames = source.new_game_frames
+        target.pending_move_signature = source.pending_move_signature
+        target.pending_move_frames = source.pending_move_frames
 
     def _expected_next_color(self, board):
         return sync_expected_next_color(board)
@@ -1861,6 +1916,7 @@ class WuziqiDetectorApp(tk.Tk):
         self.engine_analysis = None
         self.last_state_detection_result = None
         self.locked_board_detection = None
+        self._reset_vision_lock()
         self._reset_board_tracker()
         self.auto_played_request_id = None
         self.auto_play_pending_move = None

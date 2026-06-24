@@ -8,21 +8,24 @@ from .metadata import load_model_metadata
 from .normalizer import BoardNormalizer
 from .observation import BoardObservation
 from .recognizer import OnnxPatchStateRecognizer
+from .profile import BoardProfile, DEFAULT_BOARD_PROFILE_NAME, get_board_profile
 
 
 class OnnxPatchVision:
     def __init__(
         self,
         model_path: str | Path,
-        quad_path: str | Path,
+        quad_path: str | Path | None = None,
+        profile: BoardProfile | None = None,
         recognizer_factory=None,
         output_size: int = 512,
         metadata_path: str | Path | None = None,
     ):
+        self.profile = profile or get_board_profile(DEFAULT_BOARD_PROFILE_NAME)
         self.model_path = Path(model_path)
         if not self.model_path.exists():
             raise FileNotFoundError(str(self.model_path))
-        self.quad_path = Path(quad_path)
+        self.quad_path = Path(quad_path) if quad_path is not None else self.profile.board_quad_path
         self.metadata_path = Path(metadata_path) if metadata_path is not None else self.model_path.parent / "metadata.json"
         self.metadata = load_model_metadata(self.metadata_path)
         self.normalizer = BoardNormalizer(output_size=output_size)

@@ -1,0 +1,12 @@
+{
+  "name": "wechat_small_program_1",
+  "display_name": "微信小程序 1",
+  "board_quad_file": "board_quad.json",
+  "grid_size": 15,
+  "patch_radius_ratio": 0.34,
+  "black_dark_ratio_threshold": 0.42,
+  "black_mean_threshold": 125.0,
+  "white_bright_ratio_threshold": 0.55,
+  "white_mean_threshold": 215.0,
+  "obstruction_saturation": 130
+}

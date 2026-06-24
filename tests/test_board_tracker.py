@@ -188,6 +188,231 @@ def test_tracker_accepts_progressive_catchup_after_obstruction():
     ]
 
 
+def test_tracker_accepts_stable_large_additive_recovery_after_obstruction():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    history = [
+        (7, 7, BLACK),
+        (7, 8, WHITE),
+        (8, 8, BLACK),
+    ]
+    for row, col, stone in history:
+        committed[row, col] = stone
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=history,
+        relock_after_obstructed=2,
+    )
+    obstructed = committed.copy()
+    obstructed[0, 0] = BLACK
+    obstructed[0, 1] = WHITE
+    obstructed[0, 2] = BLACK
+    tracker.observe(obstructed, own_color=BLACK)
+    tracker.observe(obstructed, own_color=BLACK)
+
+    recovered = committed.copy()
+    for row, col, stone in [
+        (6, 8, WHITE),
+        (8, 7, BLACK),
+        (6, 7, WHITE),
+        (9, 8, BLACK),
+        (5, 8, WHITE),
+        (9, 7, BLACK),
+    ]:
+        recovered[row, col] = stone
+
+    first = tracker.observe(recovered, own_color=BLACK)
+
+    assert first.accepted is False
+    assert first.reason == "recovering_after_obstruction"
+    assert np.array_equal(first.board, committed)
+    assert np.array_equal(tracker.committed_board, committed)
+
+    confirmed = tracker.observe(recovered, own_color=BLACK)
+
+    assert confirmed.accepted is True
+    assert confirmed.state == TRACKING_OK
+    assert confirmed.change.kind == "board_changed_many"
+    assert np.array_equal(confirmed.board, recovered)
+    assert np.array_equal(tracker.committed_board, recovered)
+
+
+def test_tracker_rejects_stable_large_recovery_with_implausible_counts():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    committed[7, 7] = BLACK
+    tracker = BoardTracker(committed_board=committed, move_history=[(7, 7, BLACK)])
+    observed = committed.copy()
+    observed[0, 0] = BLACK
+    observed[1, 1] = WHITE
+    observed[2, 2] = BLACK
+
+    first = tracker.observe(observed, own_color=BLACK)
+    second = tracker.observe(observed, own_color=BLACK)
+
+    assert first.accepted is False
+    assert second.accepted is False
+    assert second.reason == "board_changed_many"
+    assert np.array_equal(tracker.committed_board, committed)
+
+
+def test_tracker_rejects_stable_large_additive_change_when_not_occluded():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    history = [
+        (7, 7, BLACK),
+        (7, 8, WHITE),
+        (8, 8, BLACK),
+    ]
+    for row, col, stone in history:
+        committed[row, col] = stone
+    tracker = BoardTracker(committed_board=committed, move_history=history)
+
+    observed = committed.copy()
+    for row, col, stone in [
+        (6, 8, WHITE),
+        (8, 7, BLACK),
+        (6, 7, WHITE),
+        (9, 8, BLACK),
+        (5, 8, WHITE),
+        (9, 7, BLACK),
+    ]:
+        observed[row, col] = stone
+
+    first = tracker.observe(observed, own_color=BLACK)
+    second = tracker.observe(observed, own_color=BLACK)
+
+    assert first.accepted is False
+    assert second.accepted is False
+    assert second.reason == "board_changed_many"
+    assert np.array_equal(tracker.committed_board, committed)
+
+
+def test_tracker_accepts_stable_mixed_resync_after_relock():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    history = [
+        (7, 7, BLACK),
+        (7, 8, WHITE),
+        (8, 8, BLACK),
+        (8, 5, WHITE),
+        (8, 6, BLACK),
+        (6, 8, WHITE),
+        (6, 7, BLACK),
+    ]
+    for row, col, stone in history:
+        committed[row, col] = stone
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=history,
+        relock_after_obstructed=2,
+    )
+    obstructed = committed.copy()
+    obstructed[0, 0] = BLACK
+    obstructed[0, 1] = WHITE
+    obstructed[0, 2] = BLACK
+    tracker.observe(obstructed, own_color=BLACK)
+    tracker.observe(obstructed, own_color=BLACK)
+
+    recovered = committed.copy()
+    recovered[8, 5] = 0
+    recovered[8, 6] = 0
+    recovered[8, 7] = WHITE
+    recovered[9, 8] = BLACK
+
+    first = tracker.observe(recovered, own_color=BLACK)
+
+    assert first.accepted is False
+    assert first.reason == "recovering_after_obstruction"
+    assert np.array_equal(first.board, committed)
+    assert np.array_equal(tracker.committed_board, committed)
+
+    confirmed = tracker.observe(recovered, own_color=BLACK)
+
+    assert confirmed.accepted is True
+    assert confirmed.reason == "recovered_after_obstruction"
+    assert confirmed.state == TRACKING_OK
+    assert confirmed.change.kind == "undo_detected"
+    assert np.array_equal(confirmed.board, recovered)
+    assert np.array_equal(tracker.committed_board, recovered)
+
+
+def test_tracker_rejects_stable_mixed_resync_when_not_relocked():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    history = [
+        (7, 7, BLACK),
+        (7, 8, WHITE),
+        (8, 8, BLACK),
+        (8, 5, WHITE),
+        (8, 6, BLACK),
+        (6, 8, WHITE),
+        (6, 7, BLACK),
+    ]
+    for row, col, stone in history:
+        committed[row, col] = stone
+    tracker = BoardTracker(committed_board=committed, move_history=history)
+
+    observed = committed.copy()
+    observed[8, 5] = 0
+    observed[8, 6] = 0
+    observed[8, 7] = WHITE
+    observed[9, 8] = BLACK
+
+    first = tracker.observe(observed, own_color=BLACK)
+    second = tracker.observe(observed, own_color=BLACK)
+
+    assert first.accepted is False
+    assert second.accepted is False
+    assert second.reason == "mixed_add_remove"
+    assert np.array_equal(tracker.committed_board, committed)
+
+
+def test_tracker_preserves_missing_white_stones_during_relock_recovery():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    history = [
+        (7, 5, BLACK),
+        (8, 5, WHITE),
+        (7, 6, BLACK),
+        (7, 7, WHITE),
+        (6, 6, BLACK),
+        (8, 6, WHITE),
+        (8, 4, BLACK),
+        (5, 7, WHITE),
+        (9, 3, BLACK),
+        (10, 2, WHITE),
+        (9, 5, BLACK),
+        (6, 7, WHITE),
+    ]
+    for row, col, stone in history:
+        committed[row, col] = stone
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=history,
+        relock_after_obstructed=2,
+    )
+    obstructed = committed.copy()
+    obstructed[0, 0] = BLACK
+    obstructed[0, 1] = WHITE
+    obstructed[0, 2] = BLACK
+    tracker.observe(obstructed, own_color=WHITE)
+    tracker.observe(obstructed, own_color=WHITE)
+
+    missing_white_read = committed.copy()
+    missing_white_read[8, 5] = 0
+    missing_white_read[8, 6] = 0
+    missing_white_read[8, 7] = BLACK
+
+    first = tracker.observe(missing_white_read, own_color=WHITE)
+    second = tracker.observe(missing_white_read, own_color=WHITE)
+
+    assert first.accepted is False
+    assert first.reason == "recovering_after_obstruction"
+    expected = committed.copy()
+    expected[8, 7] = BLACK
+    assert second.accepted is True
+    assert second.reason == "recovered_after_obstruction"
+    assert second.change.kind == "normal_opponent_move"
+    assert second.change.move == (8, 7)
+    assert np.array_equal(second.board, expected)
+    assert np.array_equal(tracker.committed_board, expected)
+
+
 def test_tracker_ignores_transient_recovered_move_after_obstruction():
     committed = np.zeros((15, 15), dtype=np.uint8)
     committed[7, 7] = BLACK
@@ -279,6 +504,53 @@ def test_tracker_rejects_low_confidence_removed_stone():
     assert np.array_equal(update.board, committed)
     assert np.array_equal(tracker.committed_board, committed)
     assert tracker.move_history == [(7, 7, BLACK), (7, 8, WHITE), (6, 8, BLACK)]
+
+
+def test_tracker_treats_missing_committed_stone_as_transient_bad_frame():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    committed[7, 7] = BLACK
+    committed[7, 8] = WHITE
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=[(7, 7, BLACK), (7, 8, WHITE)],
+    )
+    missing_white = committed.copy()
+    missing_white[7, 8] = 0
+
+    update = tracker.observe(missing_white, own_color=BLACK)
+
+    assert update.accepted is False
+    assert update.reason == "preserved_committed_stones"
+    assert update.relock_requested is False
+    assert update.state == TRACKING_OK
+    assert update.change.kind == "no_change"
+    assert np.array_equal(update.board, committed)
+    assert np.array_equal(tracker.committed_board, committed)
+    assert tracker.move_history == [(7, 7, BLACK), (7, 8, WHITE)]
+
+
+def test_tracker_accepts_new_move_while_preserving_missing_committed_stone():
+    committed = np.zeros((15, 15), dtype=np.uint8)
+    committed[7, 7] = BLACK
+    committed[7, 8] = WHITE
+    tracker = BoardTracker(
+        committed_board=committed,
+        move_history=[(7, 7, BLACK), (7, 8, WHITE)],
+    )
+    observed = committed.copy()
+    observed[7, 8] = 0
+    observed[8, 8] = BLACK
+
+    update = tracker.observe(observed, own_color=WHITE)
+
+    expected = committed.copy()
+    expected[8, 8] = BLACK
+    assert update.accepted is True
+    assert update.change.kind == "normal_opponent_move"
+    assert update.change.move == (8, 8)
+    assert np.array_equal(update.board, expected)
+    assert np.array_equal(tracker.committed_board, expected)
+    assert tracker.move_history == [(7, 7, BLACK), (7, 8, WHITE), (8, 8, BLACK)]
 
 
 def test_tracker_accepts_high_confidence_added_stone():

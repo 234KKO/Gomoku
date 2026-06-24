@@ -1,4 +1,5 @@
 from dataclasses import dataclass
+import logging
 from pathlib import Path
 
 import cv2
@@ -9,12 +10,16 @@ from wuziqi_detector.detector import detect_board, sample_board_state
 from .manual_quad import load_board_quad
 from .normalizer import BoardNormalizer
 from .observation import BoardObservation, BoardStatePrediction
+from .profile import BoardProfile, DEFAULT_BOARD_PROFILE_NAME, get_board_profile
 
 EMPTY = 0
 BLACK = 1
 WHITE = 2
 UNKNOWN = 3
 STONE_FLOOD_MIN_OCCUPANCY_RATIO = 0.50
+MIXED_STONE_FLOOD_MIN_OCCUPANCY_RATIO = 0.70
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -25,18 +30,33 @@ class CellEvidence:
     vivid_ratio: float
     vivid_core_ratio: float
     edge_ratio: float
+    highlight_ratio: float = 0.0
+    strong_highlight_ratio: float = 0.0
+    highlight_peak: float = 0.0
 
-    def to_stone(self) -> tuple[int, np.float32]:
+    def to_stone(self, profile: BoardProfile | None = None) -> tuple[int, np.float32]:
+        profile = profile or get_board_profile(DEFAULT_BOARD_PROFILE_NAME)
         # 优先判定明显的黑白子，避免动画/光标等鲜艳像素被误判为遮挡物
-        if self.dark_ratio > 0.42 and self.mean_value < 125.0:
+        if self.dark_ratio > profile.black_dark_ratio_threshold and self.mean_value < profile.black_mean_threshold:
             confidence = min(0.99, 0.70 + float(self.dark_ratio) * 0.35)
             return BLACK, np.float32(confidence)
         if (
-            self.bright_ratio > 0.55
+            self.bright_ratio > profile.white_bright_ratio_threshold
             and self.dark_ratio < 0.20
-            and self.mean_value > 215.0
+            and self.mean_value > profile.white_mean_threshold
         ):
             confidence = min(0.99, 0.65 + float(self.bright_ratio) * 0.35)
+            return WHITE, np.float32(confidence)
+        if (
+            profile.name == "qq_platform"
+            and self.dark_ratio < 0.08
+            and self.bright_ratio > 0.22
+            and self.highlight_ratio > 0.40
+            and self.strong_highlight_ratio > 0.34
+            and self.highlight_peak > 232.0
+            and self.mean_value > 175.0
+        ):
+            confidence = min(0.99, 0.72 + float(self.highlight_ratio) * 0.30)
             return WHITE, np.float32(confidence)
 
         # 仅当黑白子特征不明显时，才按遮挡物/边缘处理
@@ -53,10 +73,16 @@ class GridRuleSampler:
         grid_size: int = 15,
         patch_radius_ratio: float = 0.34,
         obstruction_saturation: int = 130,
+        profile: BoardProfile | None = None,
     ) -> None:
-        self.grid_size = int(grid_size)
-        self.patch_radius_ratio = float(patch_radius_ratio)
-        self.obstruction_saturation = int(obstruction_saturation)
+        self.profile = profile or get_board_profile(DEFAULT_BOARD_PROFILE_NAME)
+        self.grid_size = int(grid_size if grid_size != 15 or profile is None else self.profile.grid_size)
+        self.patch_radius_ratio = float(
+            patch_radius_ratio if patch_radius_ratio != 0.34 or profile is None else self.profile.patch_radius_ratio
+        )
+        self.obstruction_saturation = int(
+            obstruction_saturation if obstruction_saturation != 130 or profile is None else self.profile.obstruction_saturation
+        )
 
     def sample(self, normalized_bgr: np.ndarray) -> BoardStatePrediction:
         stones = np.full((self.grid_size, self.grid_size), EMPTY, dtype=np.uint8)
@@ -78,7 +104,7 @@ class GridRuleSampler:
                     y=y,
                     radius=radius,
                 )
-                stone, cell_confidence = evidence.to_stone()
+                stone, cell_confidence = evidence.to_stone(self.profile)
                 stones[row, col] = stone
                 confidence[row, col] = np.float32(cell_confidence)
 
@@ -119,11 +145,11 @@ class GridRuleSampler:
         )
         mask_bool = mask > 0
         if roi_bgr.size == 0 or not np.any(mask_bool):
-            return CellEvidence(0.0, 0.0, 255.0, 0.0, 0.0)
+            return CellEvidence(0.0, 0.0, 255.0, 0.0, 0.0, 0.0)
 
         pixels = gray_roi[mask_bool]
         if pixels.size == 0:
-            return CellEvidence(0.0, 0.0, 255.0, 0.0, 0.0)
+            return CellEvidence(0.0, 0.0, 255.0, 0.0, 0.0, 0.0)
 
         dark_ratio = float(np.mean(pixels < 85))
         bright_ratio = float(np.mean(pixels > 225))
@@ -135,6 +161,9 @@ class GridRuleSampler:
             vivid_ratio=self._vivid_obstruction_ratio(roi_bgr, mask_bool),
             vivid_core_ratio=self._vivid_obstruction_core_ratio(roi_bgr, mask_bool),
             edge_ratio=self._edge_ratio(gray_roi, mask_bool),
+            highlight_ratio=float(np.mean(pixels > 200)),
+            strong_highlight_ratio=float(np.mean(pixels > 210)),
+            highlight_peak=float(np.percentile(pixels, 85)),
         )
 
     def _vivid_obstruction_ratio(self, roi_bgr: np.ndarray, mask: np.ndarray) -> float:
@@ -184,13 +213,15 @@ class GridRuleSampler:
 class CalibratedRuleVision:
     def __init__(
         self,
-        quad_path: str | Path,
+        quad_path: str | Path | None = None,
+        profile: BoardProfile | None = None,
         output_size: int = 512,
         sampler: GridRuleSampler | None = None,
     ) -> None:
-        self.quad_path = Path(quad_path)
+        self.profile = profile or get_board_profile(DEFAULT_BOARD_PROFILE_NAME)
+        self.quad_path = Path(quad_path) if quad_path is not None else self.profile.board_quad_path
         self.normalizer = BoardNormalizer(output_size=output_size)
-        self.sampler = sampler if sampler is not None else GridRuleSampler()
+        self.sampler = sampler if sampler is not None else GridRuleSampler(profile=self.profile)
         self._frame_id = 0
         self._locked_grid_result = None
 
@@ -206,12 +237,10 @@ class CalibratedRuleVision:
             )
 
         quad = load_board_quad(self.quad_path)
-        if self._locked_grid_result is not None:
-            sampled = self._observe_locked_grid(frame_bgr, quad)
-            if sampled is not None:
-                return sampled
-
-        grid_result = detect_board(frame_bgr)
+        try:
+            grid_result = detect_board(frame_bgr, profile=self.profile)
+        except TypeError:
+            grid_result = detect_board(frame_bgr)
         if (
             grid_result.found
             and grid_result.stones is not None
@@ -234,6 +263,22 @@ class CalibratedRuleVision:
                 self._quad_from_grid_result(grid_result),
             )
 
+        if self._locked_grid_result is not None:
+            sampled = self._observe_locked_grid(frame_bgr, quad)
+            if sampled is not None:
+                return sampled
+
+        if not self._quad_fits_frame(quad, frame_bgr.shape):
+            self._locked_grid_result = None
+            logger.info(
+                "calibrated rule skipped fallback because saved quad is outside current frame frame_shape=%s",
+                frame_bgr.shape,
+            )
+            return BoardObservation.missing(
+                frame_id=self._frame_id,
+                source="calibrated_rule",
+            )
+
         normalized = self.normalizer.normalize(frame_bgr, quad)
         prediction = self.sampler.sample(normalized)
         if (
@@ -244,6 +289,18 @@ class CalibratedRuleVision:
         ):
             self._locked_grid_result = grid_result
             return self._observation_from_grid_result(grid_result, self._quad_from_grid_result(grid_result))
+        if self._is_implausible_stone_flood(prediction.stones):
+            self._locked_grid_result = None
+            logger.info(
+                "calibrated rule skipped fallback because sampled board looks flooded known_count=%s black_count=%s white_count=%s",
+                int(np.count_nonzero((prediction.stones == BLACK) | (prediction.stones == WHITE))),
+                int(np.count_nonzero(prediction.stones == BLACK)),
+                int(np.count_nonzero(prediction.stones == WHITE)),
+            )
+            return BoardObservation.missing(
+                frame_id=self._frame_id,
+                source="calibrated_rule",
+            )
         self._locked_grid_result = None
         return BoardObservation(
             found=True,
@@ -374,7 +431,7 @@ class CalibratedRuleVision:
         if locked is None or not locked.found or locked.intersections is None:
             return None
 
-        result = sample_board_state(frame_bgr, locked)
+        result = sample_board_state(frame_bgr, locked, profile=self.profile)
         if not result.found or result.stones is None:
             self._locked_grid_result = None
             return None
@@ -407,6 +464,11 @@ class CalibratedRuleVision:
         if non_empty.size < minimum:
             return False
         return bool(np.all(non_empty == non_empty[0]))
+
+    def _is_implausible_stone_flood(self, stones: np.ndarray) -> bool:
+        known_count = int(np.count_nonzero((stones == BLACK) | (stones == WHITE)))
+        minimum = max(12, int(stones.size * MIXED_STONE_FLOOD_MIN_OCCUPANCY_RATIO))
+        return known_count >= minimum
 
     def _project_standard_intersections(self, quad: np.ndarray) -> np.ndarray:
         source = np.array(

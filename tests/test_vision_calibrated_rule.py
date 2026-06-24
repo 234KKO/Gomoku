@@ -12,6 +12,8 @@ from wuziqi_detector.vision.calibrated_rule import (
     GridRuleSampler,
 )
 from wuziqi_detector.vision.manual_quad import save_board_quad
+from wuziqi_detector.vision.observation import BoardStatePrediction
+from wuziqi_detector.vision.profile import get_board_profile
 
 
 def _blank_board() -> np.ndarray:
@@ -143,6 +145,25 @@ def test_cell_evidence_converts_to_stone_and_confidence() -> None:
     stone, confidence = evidence.to_stone()
 
     assert stone == BLACK
+    assert confidence >= np.float32(0.82)
+
+
+def test_cell_evidence_keeps_shadowed_qq_white_stone() -> None:
+    evidence = CellEvidence(
+        dark_ratio=0.01,
+        bright_ratio=0.26,
+        mean_value=182.0,
+        vivid_ratio=0.0,
+        vivid_core_ratio=0.0,
+        edge_ratio=0.10,
+        highlight_ratio=0.44,
+        strong_highlight_ratio=0.36,
+        highlight_peak=237.0,
+    )
+
+    stone, confidence = evidence.to_stone(get_board_profile("qq_platform"))
+
+    assert stone == WHITE
     assert confidence >= np.float32(0.82)
 
 
@@ -475,3 +496,71 @@ def test_calibrated_rule_vision_reuses_locked_grid_after_initial_detection(tmp_p
     assert second.horizontal_lines == first.horizontal_lines
     assert second.vertical_lines == first.vertical_lines
     assert np.allclose(second.intersections[0, 0], [lines[0], lines[0]], atol=2.0)
+
+
+def test_calibrated_rule_vision_prefers_fresh_grid_when_current_frame_has_detectable_grid() -> None:
+    profile = get_board_profile("qq_platform")
+    vision = CalibratedRuleVision(profile=profile, output_size=512)
+    first_frame = cv2.imread(r"img/image copy 7.png")
+    second_frame = cv2.imread(r"img/image copy 8.png")
+    assert first_frame is not None
+    assert second_frame is not None
+
+    first = vision.observe(first_frame)
+    second = vision.observe(second_frame)
+
+    assert first.method == "calibrated_rule_opencv_grid"
+    assert second.method == "calibrated_rule_opencv_grid"
+    assert int(np.count_nonzero(second.stones == WHITE)) >= 4
+
+
+def test_calibrated_rule_vision_rejects_saved_quad_outside_frame_without_visible_grid(tmp_path) -> None:
+    quad_path = tmp_path / "board_quad.json"
+    save_board_quad(
+        quad_path,
+        np.array([[45, 42], [1033, 42], [1033, 1030], [45, 1030]], dtype=np.float32),
+    )
+    frame = cv2.imread(r"img/image copy 11.png")
+    assert frame is not None
+    vision = CalibratedRuleVision(
+        quad_path=quad_path,
+        profile=get_board_profile("qq_platform"),
+        output_size=512,
+    )
+
+    observation = vision.observe(frame)
+
+    assert observation.found is False
+    assert observation.stones is None
+
+
+def test_calibrated_rule_vision_rejects_implausible_mixed_stone_flood_from_fallback(tmp_path) -> None:
+    class FloodSampler:
+        def sample(self, _normalized_bgr):
+            stones = np.zeros((15, 15), dtype=np.uint8)
+            stones.flat[:169] = BLACK
+            stones.flat[169:206] = WHITE
+            return BoardStatePrediction(
+                stones=stones,
+                confidence=np.ones((15, 15), dtype=np.float32),
+                class_probs=None,
+                unknown_mask=np.zeros((15, 15), dtype=bool),
+                source="unit_flood",
+            )
+
+    quad_path = tmp_path / "board_quad.json"
+    save_board_quad(
+        quad_path,
+        np.array([[20, 20], [280, 20], [280, 280], [20, 280]], dtype=np.float32),
+    )
+    frame = np.full((320, 320, 3), (170, 190, 150), dtype=np.uint8)
+    vision = CalibratedRuleVision(
+        quad_path=quad_path,
+        output_size=512,
+        sampler=FloodSampler(),
+    )
+
+    observation = vision.observe(frame)
+
+    assert observation.found is False
+    assert observation.stones is None

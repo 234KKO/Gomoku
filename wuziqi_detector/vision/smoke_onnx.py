@@ -5,8 +5,9 @@ from pathlib import Path
 import cv2
 import numpy as np
 
-from .engine import DEFAULT_BOARD_QUAD_PATH, DEFAULT_ONNX_MODEL_PATH
+from .engine import DEFAULT_ONNX_MODEL_PATH
 from .onnx_backend import OnnxPatchVision
+from .profile import DEFAULT_BOARD_PROFILE_NAME, get_board_profile
 
 
 DEFAULT_METADATA_PATH = DEFAULT_ONNX_MODEL_PATH.parent / "metadata.json"
@@ -16,7 +17,8 @@ def run_smoke(
     image_path: str | Path,
     output_dir: str | Path,
     model_path: str | Path = DEFAULT_ONNX_MODEL_PATH,
-    quad_path: str | Path = DEFAULT_BOARD_QUAD_PATH,
+    quad_path: str | Path | None = None,
+    profile_name: str = DEFAULT_BOARD_PROFILE_NAME,
     metadata_path: str | Path = DEFAULT_METADATA_PATH,
     vision_factory=None,
 ) -> dict:
@@ -28,10 +30,12 @@ def run_smoke(
     if frame_bgr is None:
         raise FileNotFoundError(str(image_path))
 
+    profile = get_board_profile(profile_name)
     factory = vision_factory or _default_vision_factory
     vision = factory(
         model_path=Path(model_path),
-        quad_path=Path(quad_path),
+        quad_path=Path(quad_path) if quad_path is not None else profile.board_quad_path,
+        profile=profile,
         metadata_path=Path(metadata_path),
     )
     observation = vision.observe(frame_bgr)
@@ -85,7 +89,8 @@ def main(argv=None) -> int:
     parser.add_argument("--image", required=True, help="Input screenshot/image path.")
     parser.add_argument("--output-dir", default="data/vision/smoke", help="Directory for summary and debug images.")
     parser.add_argument("--model", default=str(DEFAULT_ONNX_MODEL_PATH), help="ONNX model path.")
-    parser.add_argument("--quad", default=str(DEFAULT_BOARD_QUAD_PATH), help="board_quad.json path.")
+    parser.add_argument("--profile", default=DEFAULT_BOARD_PROFILE_NAME, help="Board profile name.")
+    parser.add_argument("--quad", default=None, help="Override board_quad.json path.")
     parser.add_argument("--metadata", default=str(DEFAULT_METADATA_PATH), help="metadata.json path.")
     args = parser.parse_args(argv)
 
@@ -94,6 +99,7 @@ def main(argv=None) -> int:
         output_dir=args.output_dir,
         model_path=args.model,
         quad_path=args.quad,
+        profile_name=args.profile,
         metadata_path=args.metadata,
     )
     print(json.dumps(summary, ensure_ascii=False, indent=2))

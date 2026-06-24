@@ -109,6 +109,19 @@ def is_stable_eligible_thinking_change(
             return False
     if is_legal_catchup_change is not None and is_legal_catchup_change(change):
         return True
+    if change.kind == "board_changed_many" and not change.diff.removed:
+        expected = expected_next_color(previous_board)
+        if expected is None:
+            return False
+        expected_counts = {BLACK: 0, WHITE: 0}
+        for index in range(len(change.diff.added)):
+            color = expected if index % 2 == 0 else opponent_color(expected)
+            expected_counts[color] += 1
+        actual_counts = {
+            BLACK: sum(1 for _row, _col, stone in change.diff.added if stone == BLACK),
+            WHITE: sum(1 for _row, _col, stone in change.diff.added if stone == WHITE),
+        }
+        return actual_counts == expected_counts
     if change.kind not in {"normal_opponent_move", "own_move_confirmed"}:
         return False
     expected = expected_next_color(previous_board)
@@ -155,6 +168,16 @@ def decide_thinking_board_observation(
                 reason=tracker_update.reason,
                 should_reset_vision_lock=bool(getattr(tracker_update, "relock_requested", False)),
                 should_retry_pending_auto_play=tracker_update.reason == "waiting_pending_move",
+            ),
+            None,
+        )
+
+    if tracker_update.reason == "recovered_after_obstruction":
+        return (
+            BoardSyncDecision.accept(
+                reason="stable_thinking_change",
+                move=change.move,
+                should_cancel_recommendation=True,
             ),
             None,
         )

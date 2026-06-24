@@ -3,15 +3,20 @@ import numpy as np
 from wuziqi_detector.detector import UNKNOWN_STONE, detect_board
 
 from .observation import BoardObservation
+from .profile import BoardProfile, DEFAULT_BOARD_PROFILE_NAME, get_board_profile
 
 
 class LegacyOpenCVVision:
-    def __init__(self):
+    def __init__(self, profile: BoardProfile | None = None):
+        self.profile = profile or get_board_profile(DEFAULT_BOARD_PROFILE_NAME)
         self._frame_id = 0
 
     def observe(self, frame_bgr: np.ndarray) -> BoardObservation:
         self._frame_id += 1
-        result = detect_board(frame_bgr)
+        try:
+            result = detect_board(frame_bgr, profile=self.profile)
+        except TypeError:
+            result = detect_board(frame_bgr)
         if not result.found or result.stones is None:
             return BoardObservation.missing(
                 frame_id=self._frame_id,

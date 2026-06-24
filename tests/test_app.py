@@ -13,6 +13,7 @@ from wuziqi_detector.engine import EngineAnalysis, EngineLine, EngineSettings
 from wuziqi_detector.game_logic import BLACK, EMPTY, WHITE, TacticalRecommendation
 from wuziqi_detector.opening_book import AntiBookEntry, BookEntry, OpeningBook, code_to_move, sequence_to_moves
 from wuziqi_detector.vision.manual_quad import load_board_quad
+from wuziqi_detector.vision.profile import get_board_profile
 from wuziqi_detector.vision.observation import BoardObservation
 
 
@@ -169,6 +170,54 @@ def test_start_recommendation_resets_visual_trust_and_snapshots_board():
 
 def test_app_does_not_expose_auto_color_detection_api():
     assert not hasattr(WuziqiDetectorApp, "auto_detect_color")
+
+
+def test_color_change_resets_vision_lock():
+    class FakeColorVar:
+        def get(self):
+            return "white"
+
+    class FakeStatus:
+        def __init__(self):
+            self.messages = []
+
+        def set(self, message):
+            self.messages.append(message)
+
+    reset_calls = []
+
+    class FakeVisionEngine:
+        def reset_lock(self):
+            reset_calls.append(True)
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.status_var = FakeStatus()
+    app.vision_engine = FakeVisionEngine()
+    app.pending_recommendation = None
+    app.recommendation_in_progress = False
+    app._persistent_engine = None
+    app.previous_board = np.ones((15, 15), dtype=np.uint8)
+    app.move_history = [(7, 7, BLACK)]
+    app.match_time_used_ms = 1
+    app.recommended_move = (8, 8)
+    app.candidate_moves = [(8, 8)]
+    app.engine_analysis = object()
+    app.last_state_detection_result = object()
+    app.locked_board_detection = object()
+    app.auto_played_request_id = 1
+    app.auto_play_pending_move = (8, 8)
+    app.thinking_board_change_candidate = ("candidate", 1)
+    app.thinking_visual_untrusted = True
+    app.thinking_untrusted_reason = "mixed_add_remove"
+    app.pending_finished_recommendation = {"request_id": 1}
+    app.thinking_board_snapshot = np.zeros((15, 15), dtype=np.uint8)
+
+    app.on_color_changed()
+
+    assert reset_calls == [True]
+    assert app.previous_board is None
+    assert app.locked_board_detection is None
 
 
 def test_screen_point_for_board_move_maps_crop_intersection_to_screen_pixels():
@@ -438,6 +487,12 @@ def test_click_screen_point_hover_then_click_activates_target_and_uses_send_inpu
         def SetCursorPos(self, x, y):
             events.append(("move", x, y))
 
+        def GetCursorPos(self, point_ref):
+            point_ref._obj.x = 100
+            point_ref._obj.y = 200
+            events.append(("get_cursor", 100, 200))
+            return True
+
         def SendInput(self, count, _inputs, _size):
             events.append(("send_input", count))
             return count
@@ -459,11 +514,198 @@ def test_click_screen_point_hover_then_click_activates_target_and_uses_send_inpu
         ("window_from_point", 100, 200),
         ("foreground", 321),
         ("move", 100, 200),
+        ("get_cursor", 100, 200),
         ("sleep", 0.45),
         ("send_input", 1),
         ("sleep", 0.06),
         ("send_input", 1),
     ]
+
+
+def test_click_screen_point_hover_then_click_retries_with_absolute_move_when_cursor_misses():
+    events = []
+
+    class FakeUser32:
+        def __init__(self):
+            self.cursor_reads = [(70, 180), (100, 200)]
+
+        def WindowFromPoint(self, point):
+            events.append(("window_from_point", point.x, point.y))
+            return 321
+
+        def SetForegroundWindow(self, hwnd):
+            events.append(("foreground", hwnd))
+            return True
+
+        def SetCursorPos(self, x, y):
+            events.append(("move", x, y))
+
+        def GetCursorPos(self, point_ref):
+            x, y = self.cursor_reads.pop(0)
+            point_ref._obj.x = x
+            point_ref._obj.y = y
+            events.append(("get_cursor", x, y))
+            return True
+
+        def GetSystemMetrics(self, metric):
+            metrics = {
+                76: 0,
+                77: 0,
+                78: 2560,
+                79: 1600,
+            }
+            return metrics[metric]
+
+        def SendInput(self, count, inputs, _size):
+            flags = inputs._obj.mi.dwFlags
+            dx = inputs._obj.mi.dx
+            dy = inputs._obj.mi.dy
+            events.append(("send_input", count, flags, dx, dy))
+            return count
+
+        def mouse_event(self, flag, _dx, _dy, _data, _extra):
+            events.append(("mouse", flag))
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert app_module.click_screen_point((100, 200), hover_then_click=True)
+
+    assert events == [
+        ("window_from_point", 100, 200),
+        ("foreground", 321),
+        ("move", 100, 200),
+        ("get_cursor", 70, 180),
+        ("send_input", 1, 49153, 2561, 8197),
+        ("get_cursor", 100, 200),
+        ("sleep", 0.45),
+        ("send_input", 1, app_module.MOUSEEVENTF_LEFTDOWN, 0, 0),
+        ("sleep", 0.06),
+        ("send_input", 1, app_module.MOUSEEVENTF_LEFTUP, 0, 0),
+    ]
+
+
+def test_click_screen_point_uses_mouse_event_move_when_cursor_still_misses_after_absolute_move():
+    events = []
+
+    class FakeUser32:
+        def __init__(self):
+            self.cursor_reads = [(70, 180), (70, 180), (100, 200)]
+
+        def WindowFromPoint(self, point):
+            events.append(("window_from_point", point.x, point.y))
+            return 321
+
+        def SetForegroundWindow(self, hwnd):
+            events.append(("foreground", hwnd))
+            return True
+
+        def SetCursorPos(self, x, y):
+            events.append(("move", x, y))
+
+        def GetCursorPos(self, point_ref):
+            x, y = self.cursor_reads.pop(0)
+            point_ref._obj.x = x
+            point_ref._obj.y = y
+            events.append(("get_cursor", x, y))
+            return True
+
+        def GetSystemMetrics(self, metric):
+            metrics = {
+                76: 0,
+                77: 0,
+                78: 2560,
+                79: 1600,
+            }
+            return metrics[metric]
+
+        def SendInput(self, count, inputs, _size):
+            flags = inputs._obj.mi.dwFlags
+            events.append(("send_input", count, flags, inputs._obj.mi.dx, inputs._obj.mi.dy))
+            return count
+
+        def mouse_event(self, flag, dx, dy, _data, _extra):
+            events.append(("mouse", flag, dx, dy))
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert app_module.click_screen_point((100, 200), hover_then_click=True)
+
+    assert events == [
+        ("window_from_point", 100, 200),
+        ("foreground", 321),
+        ("move", 100, 200),
+        ("get_cursor", 70, 180),
+        ("send_input", 1, 49153, 2561, 8197),
+        ("get_cursor", 70, 180),
+        ("mouse", 49153, 2561, 8197),
+        ("get_cursor", 100, 200),
+        ("sleep", 0.45),
+        ("send_input", 1, app_module.MOUSEEVENTF_LEFTDOWN, 0, 0),
+        ("sleep", 0.06),
+        ("send_input", 1, app_module.MOUSEEVENTF_LEFTUP, 0, 0),
+    ]
+
+
+def test_click_screen_point_returns_false_when_all_move_attempts_miss():
+    events = []
+
+    class FakeUser32:
+        def WindowFromPoint(self, point):
+            events.append(("window_from_point", point.x, point.y))
+            return 321
+
+        def SetForegroundWindow(self, hwnd):
+            events.append(("foreground", hwnd))
+            return True
+
+        def SetCursorPos(self, x, y):
+            events.append(("move", x, y))
+
+        def GetCursorPos(self, point_ref):
+            point_ref._obj.x = 70
+            point_ref._obj.y = 180
+            events.append(("get_cursor", 70, 180))
+            return True
+
+        def GetSystemMetrics(self, metric):
+            metrics = {
+                76: 0,
+                77: 0,
+                78: 2560,
+                79: 1600,
+            }
+            return metrics[metric]
+
+        def SendInput(self, count, inputs, _size):
+            events.append(("send_input", count, inputs._obj.mi.dwFlags, inputs._obj.mi.dx, inputs._obj.mi.dy))
+            return count
+
+        def mouse_event(self, flag, dx, dy, _data, _extra):
+            events.append(("mouse", flag, dx, dy))
+
+    class FakeWindll:
+        user32 = FakeUser32()
+
+    with (
+        patch.object(win32_input.os, "name", "nt"),
+        patch.object(win32_input.ctypes, "windll", FakeWindll(), create=True),
+        patch.object(win32_input.time, "sleep", lambda seconds: events.append(("sleep", seconds))),
+    ):
+        assert not app_module.click_screen_point((100, 200), hover_then_click=True)
+
+    assert ("send_input", 1, app_module.MOUSEEVENTF_LEFTDOWN, 0, 0) not in events
 
 
 def test_click_screen_point_falls_back_to_mouse_event_when_send_input_is_unavailable():
@@ -472,6 +714,10 @@ def test_click_screen_point_falls_back_to_mouse_event_when_send_input_is_unavail
     class FakeUser32:
         def SetCursorPos(self, x, y):
             events.append(("move", x, y))
+
+        def GetCursorPos(self, _point_ref):
+            events.append(("get_cursor_failed",))
+            return False
 
         def mouse_event(self, flag, _dx, _dy, _data, _extra):
             events.append(("mouse", flag))
@@ -488,6 +734,7 @@ def test_click_screen_point_falls_back_to_mouse_event_when_send_input_is_unavail
 
     assert events == [
         ("move", 100, 200),
+        ("get_cursor_failed",),
         ("mouse", app_module.MOUSEEVENTF_LEFTDOWN),
         ("sleep", 0.06),
         ("mouse", app_module.MOUSEEVENTF_LEFTUP),
@@ -1617,6 +1864,167 @@ def test_update_recommendation_ignores_low_confidence_change_while_thinking():
     assert np.array_equal(app.previous_board, original_board)
 
 
+def test_update_recommendation_accepts_large_recovery_while_thinking_after_relock():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    original_board = np.zeros((15, 15), dtype=np.uint8)
+    history = [
+        (7, 7, BLACK),
+        (7, 8, WHITE),
+        (8, 8, BLACK),
+    ]
+    for row, col, stone in history:
+        original_board[row, col] = stone
+    app.previous_board = original_board.copy()
+    app.move_history = list(history)
+    app.board_tracker = BoardTracker(
+        app.previous_board,
+        app.move_history,
+        relock_after_obstructed=2,
+    )
+    obstructed = original_board.copy()
+    obstructed[0, 0] = BLACK
+    obstructed[0, 1] = WHITE
+    obstructed[0, 2] = BLACK
+    app.board_tracker.observe(obstructed, own_color=BLACK)
+    app.board_tracker.observe(obstructed, own_color=BLACK)
+    app.recommended_move = None
+    app.recommendation_in_progress = True
+    app.recommendation_request_id = 12
+    app.pending_recommendation = None
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.thinking_board_change_candidate = None
+    app.thinking_visual_untrusted = False
+    app.thinking_untrusted_reason = None
+    app.thinking_board_snapshot = original_board.copy()
+    app._persistent_engine = None
+    app._stop_thinking_progress = lambda *_args, **_kwargs: None
+    started = []
+
+    def fake_start_recommendation(next_board, own_color, note, move_history):
+        app.recommendation_request_id += 1
+        app.recommendation_in_progress = True
+        started.append((next_board.copy(), own_color, note, list(move_history)))
+
+    app._start_recommendation = fake_start_recommendation
+
+    recovered = original_board.copy()
+    for row, col, stone in [
+        (6, 8, WHITE),
+        (8, 7, BLACK),
+        (6, 7, WHITE),
+        (9, 8, BLACK),
+        (5, 8, WHITE),
+        (9, 7, BLACK),
+    ]:
+        recovered[row, col] = stone
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=recovered,
+        confidence=np.ones((15, 15), dtype=np.float32),
+    )
+
+    app._update_recommendation(result)
+    app._update_recommendation(result)
+
+    assert app.thinking_visual_untrusted is False
+    assert app.thinking_board_change_candidate is None
+    assert np.array_equal(app.previous_board, recovered)
+    assert np.array_equal(app.board_tracker.committed_board, recovered)
+    assert len(started) == 1
+    assert np.array_equal(started[0][0], recovered)
+
+
+def test_update_recommendation_accepts_mixed_resync_while_thinking_after_relock():
+    class FakeColorVar:
+        def get(self):
+            return "black"
+
+    app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
+    app.own_color_var = FakeColorVar()
+    app.auto_play_pending_move = None
+    original_board = np.zeros((15, 15), dtype=np.uint8)
+    history = [
+        (7, 7, BLACK),
+        (7, 8, WHITE),
+        (8, 8, BLACK),
+        (8, 5, WHITE),
+        (8, 6, BLACK),
+        (6, 8, WHITE),
+        (6, 7, BLACK),
+    ]
+    for row, col, stone in history:
+        original_board[row, col] = stone
+    app.previous_board = original_board.copy()
+    app.move_history = list(history)
+    app.board_tracker = BoardTracker(
+        app.previous_board,
+        app.move_history,
+        relock_after_obstructed=2,
+    )
+    obstructed = original_board.copy()
+    obstructed[0, 0] = BLACK
+    obstructed[0, 1] = WHITE
+    obstructed[0, 2] = BLACK
+    app.board_tracker.observe(obstructed, own_color=BLACK)
+    app.board_tracker.observe(obstructed, own_color=BLACK)
+    app.recommended_move = None
+    app.recommendation_in_progress = True
+    app.recommendation_request_id = 12
+    app.pending_recommendation = None
+    app.candidate_moves = []
+    app.engine_analysis = None
+    app.last_state_detection_result = None
+    app.thinking_board_change_candidate = None
+    app.thinking_visual_untrusted = False
+    app.thinking_untrusted_reason = None
+    app.thinking_board_snapshot = original_board.copy()
+    app._persistent_engine = None
+    app._stop_thinking_progress = lambda *_args, **_kwargs: None
+    started = []
+
+    def fake_start_recommendation(next_board, own_color, note, move_history):
+        app.recommendation_request_id += 1
+        app.recommendation_in_progress = True
+        started.append((next_board.copy(), own_color, note, list(move_history)))
+
+    app._start_recommendation = fake_start_recommendation
+
+    recovered = original_board.copy()
+    recovered[8, 5] = 0
+    recovered[8, 6] = 0
+    recovered[8, 7] = WHITE
+    recovered[9, 8] = BLACK
+    result = BoardDetectionResult(
+        found=True,
+        horizontal_lines=[],
+        vertical_lines=[],
+        intersections=np.zeros((15, 15, 2), dtype=np.float32),
+        stones=recovered,
+        confidence=np.ones((15, 15), dtype=np.float32),
+    )
+
+    app._update_recommendation(result)
+    app._update_recommendation(result)
+
+    assert app.thinking_visual_untrusted is False
+    assert app.thinking_board_change_candidate is None
+    assert np.array_equal(app.previous_board, recovered)
+    assert np.array_equal(app.board_tracker.committed_board, recovered)
+    assert len(started) == 1
+    assert np.array_equal(started[0][0], recovered)
+
+
 def test_apply_board_change_updates_application_kernel_board_snapshot():
     from wuziqi_detector.game_logic import BoardChange, BoardDiff
 
@@ -2140,8 +2548,27 @@ def test_save_board_quad_calibration_resets_sync_and_restarts_calibrated_trackin
         def __init__(self):
             created_vision_engines.append(self)
 
-    quad_path = tmp_path / "board_quad.json"
-    monkeypatch.setattr(app_module, "BOARD_QUAD_PATH", quad_path)
+    profiles_dir = tmp_path / "profiles"
+    qq_dir = profiles_dir / "qq_platform"
+    qq_dir.mkdir(parents=True)
+    (qq_dir / "profile.json").write_text(
+        """
+        {
+          "name": "qq_platform",
+          "display_name": "QQ平台",
+          "board_quad_file": "board_quad.json",
+          "grid_size": 15,
+          "patch_radius_ratio": 0.36,
+          "black_dark_ratio_threshold": 0.42,
+          "black_mean_threshold": 125.0,
+          "white_bright_ratio_threshold": 0.45,
+          "white_mean_threshold": 215.0,
+          "obstruction_saturation": 130
+        }
+        """,
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("WUZIQI_BOARD_PROFILES_DIR", str(profiles_dir))
     monkeypatch.setattr(app_module, "VisionEngine", FakeVisionEngine)
 
     app = WuziqiDetectorApp.__new__(WuziqiDetectorApp)
@@ -2149,6 +2576,7 @@ def test_save_board_quad_calibration_resets_sync_and_restarts_calibrated_trackin
     app.lift = lambda: None
     app.status_var = FakeStatus()
     app.last_capture_scaled_rect = (100, 200, 900, 1000)
+    app.current_board_profile = get_board_profile("qq_platform")
     app.tracked_region_rect = (50, 100, 450, 500)
     app.tracked_region_logical_size = (960, 540)
     app.previous_board = np.ones((15, 15), dtype=np.uint8)
@@ -2174,7 +2602,7 @@ def test_save_board_quad_calibration_resets_sync_and_restarts_calibrated_trackin
     )
 
     assert np.allclose(
-        load_board_quad(quad_path),
+        load_board_quad(qq_dir / "board_quad.json"),
         np.array(
             [
                 [5, 5],
