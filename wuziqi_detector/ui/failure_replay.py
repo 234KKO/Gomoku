@@ -9,6 +9,7 @@ from wuziqi_detector.failure_games import (
     FailureGameRecord,
     board_at_ply,
     history_from_sequence,
+    import_failure_sequence,
     load_failure_records,
 )
 from wuziqi_detector.game_logic import BLACK, WHITE
@@ -163,10 +164,13 @@ def _build_qt_classes(QtCore, QtGui, QtWidgets):
             title.setFont(title_font)
             refresh_button = QtWidgets.QPushButton("刷新记录")
             refresh_button.clicked.connect(self._load_records)
+            import_button = QtWidgets.QPushButton("导入棋谱")
+            import_button.clicked.connect(self._import_sequence)
             copy_button = QtWidgets.QPushButton("复制棋谱")
             copy_button.clicked.connect(self._copy_sequence)
             title_row.addWidget(title)
             title_row.addStretch(1)
+            title_row.addWidget(import_button)
             title_row.addWidget(copy_button)
             title_row.addWidget(refresh_button)
             outer.addLayout(title_row)
@@ -226,6 +230,14 @@ def _build_qt_classes(QtCore, QtGui, QtWidgets):
             self._refresh_record_list()
             self.status.showMessage(f"已加载 {len(self.records)} 条失败棋谱", 3000)
 
+        def _select_sequence(self, sequence: str) -> None:
+            for row in range(self.record_list.count()):
+                item = self.record_list.item(row)
+                record = item.data(QtCore.Qt.UserRole)
+                if record.sequence == sequence:
+                    self.record_list.setCurrentRow(row)
+                    return
+
         def _refresh_record_list(self) -> None:
             query = self.search_box.text().strip().lower()
             self.record_list.clear()
@@ -240,6 +252,29 @@ def _build_qt_classes(QtCore, QtGui, QtWidgets):
                 self.record_list.setCurrentRow(0)
             else:
                 self._show_empty()
+
+        def _import_sequence(self) -> None:
+            sequence, accepted = QtWidgets.QInputDialog.getText(
+                self,
+                "导入失败棋谱",
+                "输入棋谱字符串，例如：j9g9h7e9g10e10g8",
+            )
+            if not accepted:
+                return
+            sequence = sequence.strip()
+            if not sequence:
+                self.status.showMessage("未输入棋谱", 3000)
+                return
+            try:
+                record, appended = import_failure_sequence(self.path, sequence, own_color=WHITE)
+            except ValueError as exc:
+                QtWidgets.QMessageBox.warning(self, "导入失败", f"棋谱格式无效：{exc}")
+                return
+            self.search_box.clear()
+            self._load_records()
+            self._select_sequence(record.sequence)
+            message = "已导入失败棋谱" if appended else "棋谱已存在，已打开原记录"
+            self.status.showMessage(f"{message}：{record.sequence}", 4000)
 
         def _select_record(self, row: int) -> None:
             if row < 0:

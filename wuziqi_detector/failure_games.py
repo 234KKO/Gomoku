@@ -80,6 +80,28 @@ def append_failure_record(path: str | Path, record: FailureGameRecord) -> bool:
     return True
 
 
+def import_failure_sequence(
+    path: str | Path,
+    sequence: str,
+    *,
+    own_color: int = WHITE,
+    reason: str = "imported",
+    source: str = "import",
+    now: Callable[[], datetime] | None = None,
+) -> tuple[FailureGameRecord, bool]:
+    history = history_from_sequence(sequence)
+    if not history:
+        raise ValueError("empty failure game sequence")
+    record = create_failure_record(
+        history,
+        reason=reason,
+        own_color=own_color,
+        source=source,
+        now=now,
+    )
+    return record, append_failure_record(path, record)
+
+
 def load_failure_records(path: str | Path) -> list[FailureGameRecord]:
     source = Path(path)
     if not source.exists():

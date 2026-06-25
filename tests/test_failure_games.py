@@ -7,6 +7,7 @@ from wuziqi_detector.failure_games import (
     board_at_ply,
     create_failure_record,
     history_from_sequence,
+    import_failure_sequence,
     load_failure_records,
 )
 from wuziqi_detector.game_logic import BLACK, EMPTY, WHITE
@@ -142,3 +143,46 @@ def test_load_failure_records_skips_invalid_json_and_invalid_sequence(tmp_path):
             source="manual",
         )
     ]
+
+
+def test_import_failure_sequence_saves_normalized_record(tmp_path):
+    path = tmp_path / "failure_games.jsonl"
+    clock = lambda: datetime(2026, 6, 25, 9, 10, 11, tzinfo=timezone.utc)
+
+    record, appended = import_failure_sequence(
+        path,
+        "J9G9H7",
+        own_color=WHITE,
+        now=clock,
+    )
+
+    assert appended is True
+    assert record.sequence == "j9g9h7"
+    assert record.reason == "imported"
+    assert record.source == "import"
+    assert record.move_count == 3
+    assert record.id == "20260625-091011-0003"
+    assert load_failure_records(path) == [record]
+
+
+def test_import_failure_sequence_skips_duplicate(tmp_path):
+    path = tmp_path / "failure_games.jsonl"
+
+    first, first_appended = import_failure_sequence(path, "j9g9", own_color=WHITE)
+    second, second_appended = import_failure_sequence(path, "j9g9", own_color=WHITE)
+
+    assert first.sequence == second.sequence
+    assert first_appended is True
+    assert second_appended is False
+    assert len(load_failure_records(path)) == 1
+
+
+def test_import_failure_sequence_rejects_empty_sequence(tmp_path):
+    path = tmp_path / "failure_games.jsonl"
+
+    try:
+        import_failure_sequence(path, "   ", own_color=WHITE)
+    except ValueError as exc:
+        assert "empty" in str(exc)
+    else:
+        raise AssertionError("empty sequence should be rejected")
